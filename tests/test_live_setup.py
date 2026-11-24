@@ -882,3 +882,14 @@ def test_navigator_pane_acts_on_the_pane_it_covers(monkeypatch):
     assert [b.pane_id for b in lay.panes] == ["w1:p1"] and lay.panes[0].focused and not lay.zoomed
     for k in ("NAV_SELF_PANE", "HERDR_ACTIVE_PANE_ID"):
         monkeypatch.delenv(k, raising=False)
+
+
+def test_registry_marks_sdk_runs_headless(tmp_path):
+    reg = tmp_path / "claude" / "sessions"
+    reg.mkdir(parents=True)
+    for pid, sid, entry in ((os.getpid(), "typed", "cli"), (os.getpid(), "judge", "sdk-cli")):
+        (reg / f"{sid}.json").write_text(json.dumps({
+            "pid": pid, "sessionId": sid, "cwd": str(tmp_path), "kind": "interactive",
+            "entrypoint": entry, "status": "busy"}), encoding="utf-8")
+    got = {r.session_id: r.headless for r in live._claude_registry(time.time())}
+    assert got == {"typed": False, "judge": True}

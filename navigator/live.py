@@ -64,6 +64,7 @@ class Running:
     jobs: int = 0               # background jobs (shell commands) still running
     workflows: int = 0          # dynamic workflows still running
     started_at: float = 0.0     # when the process started (epoch seconds), 0 if unknown
+    headless: bool = False      # started by a program (claude -p, the Agent SDK), not typed into by a person
 
     @property
     def project(self) -> projects.Project:
@@ -388,6 +389,8 @@ def _claude_registry(now: float) -> list[Running]:
             cli="claude", session_id=d.get("sessionId", ""), name=d.get("name", ""),
             cwd=d.get("cwd", ""), status=d.get("status", "idle"), pid=int(d.get("pid", 0)),
             user_named=d.get("nameSource") == "user", started_at=float(d.get("startedAt") or 0) / 1000,
+            # an interactive terminal registers entrypoint "cli"; claude -p / SDK runs "sdk-cli", "sdk-py", ...
+            headless=d.get("entrypoint") not in (None, "", "cli"),
         ))
     return out
 

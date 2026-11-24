@@ -47,6 +47,7 @@ class Agent:
     waiting_since: float = 0.0   # when it last spoke, for agents that wait on you
     seq: int = 0                 # herdr's state_change_seq: higher = changed state more recently
     bg_working: bool = False     # herdr says idle, but background work runs: shown as working
+    headless: bool = False       # an outside session a program started (claude -p, SDK): never mirrored
 
     @property
     def in_herdr(self) -> bool:
@@ -308,6 +309,7 @@ def build(with_sessions: bool = True) -> World:
             name=session_name(r, by_session.get(r.session_id), ""), title=r.name,
             session_id=r.session_id, pid=r.pid, activity=r.activity, subagents=r.subagents, jobs=r.jobs, workflows=r.workflows,
             mirror_pane=pane, workspace_id=pane_info.get("workspace_id", ""), tab_id=pane_info.get("tab_id", ""),
+            headless=r.headless,
         ))
 
     views: dict[str, ProjectView] = {}

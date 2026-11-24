@@ -124,7 +124,7 @@ class Mirror(App):
         if r:
             head.append(f"Running in another terminal window (pid {r.pid}). This pane mirrors it live; "
                         "type in that window. ", style="dim")
-            head.append("Once it exits, ▶ Resume continues it here.", style="dim")
+            head.append("Once it exits this tab closes; resume it from the Navigator (F2).", style="dim")
         else:
             head.append("The session has exited its other window. ▶ Resume continues it here in herdr.",
                         style="bold")

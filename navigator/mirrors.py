@@ -64,8 +64,8 @@ def _reconcile() -> list[str]:
     m = {pane: sid for pane, sid in load().items() if pane in live_panes}
     have = set(m.values())
     for a in world.agents:
-        if a.pane_id or a.mirror_pane or a.session_id in have or not a.session_id:
-            continue
+        if a.pane_id or a.mirror_pane or a.session_id in have or not a.session_id or a.headless:
+            continue  # headless (claude -p / SDK) runs: hundreds a day, nobody to answer them
         v = world.view(a.project.root)
         if not (enabled() and v and v.in_sidebar and v.live):
             continue
@@ -86,12 +86,14 @@ def _reconcile() -> list[str]:
             save(m)  # at once: hooks running meanwhile must already see this pane as a mirror
             herdr.run("tab", "rename", pane["tab_id"], f"↗ {a.display}"[:28], check=False)
             msgs.append(f"＋ mirror {a.display}")
-    # mirrors of projects that left the sidebar, and of sessions that now run in a herdr pane
+    # mirrors of sessions that ended (resume them from the Navigator), of headless runs, of
+    # projects that left the sidebar, and of sessions that now run in a herdr pane
     in_herdr = {a.session_id for a in world.agents if a.in_herdr and a.session_id}
+    headless = {a.session_id for a in world.agents if a.headless and a.session_id}
     for pane, sid in list(m.items()):
         a = world.live_sessions.get(sid)
         v = world.view(a.project.root) if a else None
-        if sid in in_herdr or (a and v and not v.in_sidebar):
+        if a is None or sid in in_herdr or sid in headless or (v and not v.in_sidebar):
             herdr.run("pane", "close", pane, check=False)
             del m[pane]
     save(m)
