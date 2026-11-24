@@ -989,9 +989,11 @@ class NewSession(ModalScreen):
     """
     BINDINGS = [("escape", "dismiss(None)", "Cancel")]
 
-    def __init__(self, clis: list[str], folder: str, project_label: str, is_git: bool) -> None:
+    def __init__(self, clis: list[str], folder: str, project_label: str, is_git: bool,
+                 worktree: tuple[str, str] | None = None) -> None:
         super().__init__()
         self.clis, self.folder, self.project_label, self.is_git = clis, folder, project_label, is_git
+        self.worktree = worktree  # (label, path): offered as a tick, the folder starts at the repo root
 
     def compose(self) -> ComposeResult:
         rc_default = bool(settings.load().restore.get("claude_remote_control", False))
@@ -1006,6 +1008,8 @@ class NewSession(ModalScreen):
             with Horizontal(classes="form-row"):
                 yield Static("Folder", classes="lbl")
                 yield Field(self.folder, id="ns-folder")
+            if self.worktree:
+                yield Tick(f"In worktree {self.worktree[0]}", False, id="ns-inwt")
             if self.is_git:
                 with Horizontal(classes="form-row", id="ns-wt-row"):
                     yield Tick("New worktree", False, id="ns-wt")
@@ -1036,6 +1040,10 @@ class NewSession(ModalScreen):
     def _sync(self) -> None:
         self.query_one("#ns-claude").display = self.query_one("#ns-cli", Select).value == "claude"
 
+    @on(Checkbox.Changed, "#ns-inwt")
+    def _inwt(self, ev: Checkbox.Changed) -> None:
+        self.query_one("#ns-folder", Input).value = self.worktree[1] if ev.value else self.folder
+
     @on(Input.Submitted)
     def _enter(self) -> None:
         self._go()
@@ -1065,8 +1073,9 @@ class NewSession(ModalScreen):
                          effort="" if eff is Select.NULL else eff,
                          permission_mode="" if perm is Select.NULL else perm,
                          remote_control=self.query_one("#ns-rc", Checkbox).value)
+        in_wt = bool(self.worktree) and self.query_one("#ns-inwt", Checkbox).value
         self.dismiss({"cli": cli, "name": name, "folder": self.query_one("#ns-folder", Input).value.strip(),
-                      "branch": branch, "prefs": prefs})
+                      "branch": branch, "prefs": prefs, "in_wt": in_wt})
 
 
 class FinishWorktree(ModalScreen):

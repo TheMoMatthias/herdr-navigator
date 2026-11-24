@@ -748,7 +748,8 @@ class Navigator(App):
             if p:
                 self.new_only = True
                 self.digest_checked = True
-                self.new_agent_in(p.root + (WT_SEP + p.worktree if p.worktree else ""))
+                # the repo root by default, even from a worktree's Space: the worktree is a tick away
+                self.action_new_dialog(p.root + (WT_SEP + p.worktree if p.worktree else ""), prefer_root=True)
             else:
                 self.notify("That workspace is not inside a project folder.", severity="warning")
         for var, action in (("NAV_NEWANY", self.new_anywhere), ("NAV_OPENDIR", self.open_folder)):
@@ -2133,13 +2134,18 @@ class Navigator(App):
             return
         self.new_agent_in(a.project.root + (WT_SEP + a.project.worktree if a.project.worktree else ""))
 
-    def action_new_dialog(self, key: str | None = None) -> None:
+    def action_new_dialog(self, key: str | None = None, prefer_root: bool = False) -> None:
+        """prefer_root: start in the repo root and offer the selected worktree as a tick (herdr's
+        "new session in this project"); else start in the selected worktree, if any."""
         v, wt = self.selected(key)
         if not v:
             return
-        folder = wt.path if wt and wt.exists else (v.project.path or v.project.root)
-        is_git = os.path.isdir(os.path.join(v.project.path or v.project.root, ".git"))
+        root = v.project.path or v.project.root
+        in_wt = bool(wt and wt.exists and not prefer_root)
+        folder = wt.path if in_wt else root
+        is_git = os.path.isdir(os.path.join(root, ".git"))
         clis = installed_clis() or ["claude"]
+        offer = (wt.label, wt.path) if prefer_root and wt and wt.exists else None
 
         def done(r):
             if not r:
@@ -2147,13 +2153,14 @@ class Navigator(App):
                     self.exit()  # opened only for this dialog, from herdr's workspace menu
                 return
             p = v.project
-            if wt and wt.exists and not r["branch"]:
+            if wt and wt.exists and not r["branch"] and (in_wt or r.get("in_wt")):
                 p = model.projects.Project(v.project.root, v.project.name, wt.label, v.project.path, wt.path)
             only = getattr(self, "new_only", False)  # from herdr's workspace menu: go to it
             self.finish(lambda: launch.new_session(self.world, p, r["folder"] or folder, r["cli"], r["name"],
                                                    r["prefs"], r["branch"], focus=only),
                         busy=f"▶ starting {r['name'] or r['cli']}…")
-        self.push_screen(NewSession(clis, folder, v.project.label + (f" ⎇ {wt.label}" if wt else ""), is_git), done)
+        label = v.project.label + (f" ⎇ {wt.label}" if in_wt else "")
+        self.push_screen(NewSession(clis, folder, label, is_git, worktree=offer), done)
 
     def action_open(self) -> None:
         if not self.world:
