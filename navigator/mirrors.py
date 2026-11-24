@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import herdr, jsonfile, model, settings
+from . import herdr, jsonfile, model, settings, spawn
 
 LOCK_STALE = 60
 
@@ -104,7 +104,7 @@ def spawn_background() -> None:
     """Run reconcile detached, so callers (the 3-second status line) never wait for it."""
     root = Path(__file__).resolve().parent.parent
     env = {**os.environ, "PYTHONPATH": str(root)}
-    kw = {"creationflags": 0x00000008 | 0x00000200 | 0x08000000} if os.name == "nt" else {"start_new_session": True}
+    kw = {"creationflags": spawn.BACKGROUND} if os.name == "nt" else {"start_new_session": True}
     subprocess.Popen([sys.executable, "-m", "navigator.mirrors"], env=env, cwd=str(root),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
 

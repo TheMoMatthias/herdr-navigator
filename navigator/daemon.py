@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import herdr, jsonfile, settings
+from . import herdr, jsonfile, settings, spawn
 
 ROOT = Path(__file__).resolve().parent.parent
 BEAT_EVERY = 2.0      # seconds between heartbeats
@@ -80,12 +80,11 @@ def start() -> bool:
            "HERDR_PLUGIN_STATE_DIR": str(settings.state_dir()),
            "HERDR_PLUGIN_CONFIG_DIR": str(settings.config_dir())}
     env.pop("HERDR_PLUGIN_EVENT", None)
-    flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-             | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    flags = spawn.BACKGROUND
     if os.name == "nt" and _start_via_wmi(py, env):
         return True
     cmd = [str(py), "-m", "navigator.daemon"]
-    attempts = [flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), flags] if os.name == "nt" else [flags]
+    attempts = [flags | spawn.BREAKAWAY, flags] if os.name == "nt" else [flags]
     for creationflags in attempts:
         try:
             subprocess.Popen(cmd, cwd=str(_cwd()), env=env, creationflags=creationflags, close_fds=True,

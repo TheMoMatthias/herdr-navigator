@@ -22,12 +22,11 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, DataTable, Input, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
-from . import autostart, launch, model, restore, settings, startup
+from . import autostart, launch, model, restore, settings, spawn, startup
 from .model import age
 from .ui import Btn, Choice, Field, Tick
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 RECENT_DAYS = 7
 UNTICKED_PER_PROJECT = 8
 
@@ -37,7 +36,7 @@ def background(*args: str) -> None:
     root = Path(__file__).resolve().parent.parent
     py = root / ".venv" / ("Scripts/pythonw.exe" if os.name == "nt" else "bin/python")
     env = {**os.environ, "PYTHONPATH": str(root), "PYTHONUTF8": "1"}
-    subprocess.Popen([str(py), "-m", *args], cwd=str(root), env=env, creationflags=_DETACHED | _NO_WINDOW,
+    subprocess.Popen([str(py), "-m", *args], cwd=str(root), env=env, creationflags=spawn.BACKGROUND,
                      close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

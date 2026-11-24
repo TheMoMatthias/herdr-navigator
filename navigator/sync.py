@@ -18,7 +18,7 @@ from pathlib import Path
 import time
 from collections import Counter
 
-from . import herdr, model, settings
+from . import herdr, model, settings, spawn
 
 SOURCE = f"plugin:{settings.PLUGIN_ID}"
 
@@ -532,8 +532,7 @@ def spawn_background() -> None:
     import subprocess
     root = Path(__file__).resolve().parent.parent
     py = root / ".venv" / ("Scripts/pythonw.exe" if os.name == "nt" else "bin/python")
-    flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-             | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    flags = spawn.BACKGROUND
     subprocess.Popen([str(py), "-m", "navigator.sync"], cwd=str(root),
                      env={**os.environ, "PYTHONPATH": str(root), "PYTHONUTF8": "1"}, creationflags=flags,
                      close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

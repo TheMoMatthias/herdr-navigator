@@ -20,10 +20,9 @@ import sys
 import time
 from pathlib import Path
 
-from . import herdr, model, profiles, settings
+from . import herdr, model, profiles, settings, spawn
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-_DETACHED = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
 
 
 @functools.lru_cache(maxsize=None)
@@ -160,7 +159,7 @@ def _spawn(*args: str) -> None:
     py = root / ".venv" / ("Scripts/pythonw.exe" if os.name == "nt" else "bin/python")
     env = {**os.environ, "PYTHONPATH": str(root), "PYTHONUTF8": "1"}
     subprocess.Popen([str(py), "-m", "navigator.accounts", *args], cwd=str(root), env=env,
-                     creationflags=_DETACHED | _NO_WINDOW, close_fds=True,
+                     creationflags=spawn.BACKGROUND, close_fds=True,
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 

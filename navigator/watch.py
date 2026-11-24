@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import herdr, insight, jsonfile, settings
+from . import herdr, insight, jsonfile, settings, spawn
 
 KINDS = {"done": "🔔", "chain": "⛓", "errors": "🚨"}
 ERROR_RE = re.compile(r"(\bFAILED\b|\bFAIL:|Traceback \(most recent call last\)|^\s*\w*Error:|\bERROR\b|"
@@ -77,8 +77,7 @@ def start(kind: str, pane: str, name: str, target: str = "", target_name: str = 
     _save(d)
     root = Path(__file__).resolve().parent.parent
     py = root / ".venv" / ("Scripts/pythonw.exe" if os.name == "nt" else "bin/python")
-    flags = (getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-             | getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    flags = spawn.BACKGROUND
     proc = subprocess.Popen([str(py), "-m", "navigator.watch", "run", wid], cwd=str(root),
                             env={**os.environ, "PYTHONPATH": str(root), "PYTHONUTF8": "1"}, creationflags=flags,
                             close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
