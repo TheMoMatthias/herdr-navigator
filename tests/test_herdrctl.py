@@ -105,7 +105,7 @@ class TestOnWindows:
     def fake(self, make):
         return make(0)
 
-    def wait(self, fn, seconds=25):
+    def wait(self, fn, seconds=90):  # a loaded machine starts a detached PowerShell in well over 25 s
         end = time.time() + seconds
         while time.time() < end:
             r = fn()
