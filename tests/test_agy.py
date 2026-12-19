@@ -519,3 +519,22 @@ def test_launch_with_env_strips_server_on_failure_and_sets_title(tmp_path: Path,
     assert "--conversation abc" in cmd
     if os.name == "nt":
         assert "WindowTitle='gem-microflow'" in cmd
+
+
+def test_agy_jobs_detects_running_and_completed_background_tasks(tmp_path: Path):
+    from navigator import live
+
+    tr = tmp_path / "transcript.jsonl"
+    tid = "36cb4583-325e-40c7-9f9b-5102287be936/task-99"
+    tr.write_text(
+        json.dumps({"type": "GENERIC", "status": "RUNNING",
+                    "content": f"Tool is running as a background task with task id: {tid}\n"}) + "\n",
+        encoding="utf-8",
+    )
+    now = time.time()
+    assert live.agy_jobs(str(tr), now) == 1
+
+    with tr.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "SYSTEM_MESSAGE", "status": "DONE",
+                             "content": f'Task id "{tid}" finished with result:\nOK'}) + "\n")
+    assert live.agy_jobs(str(tr), now + 1) == 0

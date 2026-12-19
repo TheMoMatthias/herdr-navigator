@@ -360,7 +360,7 @@ def build(with_sessions: bool = True) -> World:
             subs, jobs = live.codex_work(by_session[sid], kids, time.time())
         elif not r and a.get("agent") == "agy" and sid in by_session:
             agy_kids = agy_kids if agy_kids is not None else live.agy_children(all_sessions, time.time())
-            subs = agy_kids.get(sid, [])
+            subs, jobs = live.agy_work(by_session[sid], agy_kids, time.time())
         raw_title = a.get("terminal_title_stripped") or a.get("terminal_title") or ""
         term_title = _clean_term_title(a.get("agent", ""), raw_title, tab_lbl)
         status = a.get("agent_status", "unknown")
