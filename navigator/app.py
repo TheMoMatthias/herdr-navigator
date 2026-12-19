@@ -2110,9 +2110,9 @@ class Navigator(App):
     def show_agent(self, pane: str) -> None:
         """Select this agent in the Agents tab (its preview below); Enter there jumps to it."""
         self.action_tab("agents")
-        if self.agent_filter:
+        if self.agent_filter or self.cli_filter:
             self.agent_filter = ""
-        self.cli_filter = ""                 # "" = all CLIs, else e.g. "agy", "claude"
+            self.cli_filter = ""
             self.fill_agents()
         t = self.query_one("#agent-table", DataTable)
         for i in range(t.row_count):
