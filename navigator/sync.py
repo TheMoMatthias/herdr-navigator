@@ -201,31 +201,31 @@ def session_lines(label: str, agents: list, folded: bool = False) -> list[str]:
 
 
 PROVIDER_LABEL = {
-    "claude": "Claude",
-    "agy": "Gemini",
-    "gemini": "Gemini",
-    "codex": "Codex",
-    "pi": "Pi",
-    "opencode": "OpenCode",
-    "kilo": "Kilo",
-    "qwen": "Qwen",
-    "copilot": "Copilot",
-    "droid": "Droid",
-    "amp": "Amp",
-    "cline": "Cline",
-    "cursor": "Cursor",
-    "cursor-agent": "Cursor",
-    "hermes": "Hermes",
+    "claude": "[C]",
+    "agy": "[G]",
+    "gemini": "[G]",
+    "codex": "[X]",
+    "pi": "[P]",
+    "opencode": "[O]",
+    "kilo": "[K]",
+    "qwen": "[Q]",
+    "copilot": "[CP]",
+    "droid": "[D]",
+    "amp": "[A]",
+    "cline": "[CL]",
+    "cursor": "[CU]",
+    "cursor-agent": "[CU]",
+    "hermes": "[H]",
 }
 
 
 def sidebar_name(a) -> str:
-    """Session name shown in herdr's sidebar, prefixed with its provider so every CLI is distinct."""
+    """Session name shown in herdr's sidebar, prefixed with a compact ASCII provider tag ([G], [C], ...)."""
     name = a.display
     cli = getattr(a, "cli", "")
-    provider = PROVIDER_LABEL.get(cli, cli.capitalize() if cli else "")
-    if provider and not name.lower().startswith(provider.lower()):
-        return f"{provider} · {name}"
+    tag = PROVIDER_LABEL.get(cli, f"[{cli[0].upper()}]" if cli else "")
+    if tag and not name.startswith(tag):
+        return f"{tag} {name}"
     return name
 
 
@@ -237,7 +237,7 @@ def session_rows(label: str, agents: list, folded: bool = False) -> list[tuple[s
     if len(agents) == 1 and agents[0].display.strip().lower() == label.strip().lower():
         return []
     hidden = [a for a in agents if a.status not in model.NEEDS_YOU] if folded else []
-    lines = [(f"{'↗' if not a.in_herdr else SIDE_ICON.get(a.status, '·')} {sidebar_name(a)[:room(16, 30)]}", work_mark(a))
+    lines = [(f"{'↗' if not a.in_herdr else SIDE_ICON.get(a.status, '○')} {sidebar_name(a)[:room(16, 30)]}", work_mark(a))
              for a in agents if a not in hidden]
     if hidden:
         lines.append((f"+{len(hidden)} folded", ""))
@@ -327,9 +327,9 @@ def agent_tree(agents: list, folded: dict | None = None) -> list[tuple]:
         name, w = sidebar_name(a)[:cap], work_mark(a)
         pad_name = " " * (width - len(name))
         if wide:
-            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '·')} {name}" + pad_name + "  " + w + " " * (wide - len(w)) + (PAD if not w else "")
+            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + "  " + w + " " * (wide - len(w)) + (PAD if not w else "")
         else:
-            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '·')} {name}" + pad_name + PAD
+            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + PAD
         # herdr indents an entry's 2nd and later rows by two columns: whichever row comes first in
         # an entry without the heading gets the same two-column pad, so every row lines up
         if not head:

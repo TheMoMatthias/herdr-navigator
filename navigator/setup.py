@@ -208,10 +208,18 @@ SPACE_ROWS = [
 BAND_TOKEN = {"token": "$band", "fg": QUIET}
 MARK_TOKEN = {"token": "$mark", "rules": [{"contains": "!", "fg": "#fe8019", "bold": True},
                                           {"contains": "✓", "fg": "#56d364", "bold": True}]}
+LINE_TOKEN = {
+    "token": "$line",
+    **TREE,
+    "rules": [
+        {"contains": "[G]", "fg": "#89b4fa"},
+        {"contains": "[C]", "fg": "#d4c4a8"},
+    ],
+}
 AGENT_ROWS = [
     [GRP_TOKEN, {"token": "$gcount", "dim": True}],  # a working project's name glows, no dot
     [BAND_TOKEN],  # the status label over each band of sessions
-    [{"token": "$line", **TREE}, CTX_TOKEN("$ctx"), MARK_TOKEN,  # ↳N rides in $line, its own column
+    [LINE_TOKEN, CTX_TOKEN("$ctx"), MARK_TOKEN,  # ↳N rides in $line, its own column
      PULSE_TOKEN("$spulse")],
 ]
 

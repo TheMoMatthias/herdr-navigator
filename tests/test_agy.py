@@ -296,9 +296,9 @@ def test_match_pane_session_and_sidebar_name(tmp_path: Path):
     assert model._clean_term_title("agy", pane["terminal_title_stripped"], "gem-microflow") == "gem-microflow"
 
     a = model.Agent(cli="agy", status="working", project=projects.resolve(str(ws)), name="gem-microflow")
-    assert sync.sidebar_name(a) == "Gemini · gem-microflow"
+    assert sync.sidebar_name(a) == "[G] gem-microflow"
     c = model.Agent(cli="claude", status="working", project=projects.resolve(str(ws)), name="MICROFLOW")
-    assert sync.sidebar_name(c) == "Claude · MICROFLOW"
+    assert sync.sidebar_name(c) == "[C] MICROFLOW"
 
 
 def test_stable_agent_sort_and_no_band_headers(tmp_path: Path, monkeypatch):
