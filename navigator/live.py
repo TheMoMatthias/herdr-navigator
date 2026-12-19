@@ -162,6 +162,20 @@ def activity(path: str) -> str:
                 for part in p.get("content") or []:
                     if isinstance(part, dict) and part.get("text"):
                         return "💬 " + _short(part["text"])
+        # Antigravity (agy)
+        if d.get("type") == "PLANNER_RESPONSE":
+            for tc in reversed(d.get("tool_calls") or []):
+                if isinstance(tc, dict) and tc.get("name"):
+                    return "▸ " + _describe_tool(tc.get("name", "tool"), tc.get("args"))
+            if isinstance(d.get("content"), str) and d["content"].strip():
+                return "💬 " + _short(d["content"])
+        # Gemini CLI
+        if d.get("type") == "gemini":
+            for tc in reversed(d.get("toolCalls") or []):
+                if isinstance(tc, dict) and tc.get("name"):
+                    return "▸ " + _describe_tool(tc.get("name", "tool"), tc.get("args"))
+            if isinstance(d.get("content"), str) and d["content"].strip():
+                return "💬 " + _short(d["content"])
     return ""
 
 
@@ -280,7 +294,7 @@ def work_counts(now: float) -> list[tuple[str, int, int, int, bool]]:
             own = [f for f, _ in _subagent_files(tr, now, bg.agents, bg.runs)
                    if not _workflow_of(f) and not _meta(f).get("parentAgentId")]
             out.append((r.session_id, len(own), len(bg.runs), _jobs(r, bg), r.status in ("busy", "shell")))
-    return out + _codex_counts(now)
+    return out + _codex_counts(now) + _agy_counts(now)
 
 
 def process_table() -> list[tuple[int, int, str]]:
@@ -424,6 +438,25 @@ def running(sessions: list[Session]) -> list[Running]:
             continue
         out.append(Running(cli="codex", session_id=s.id, name=s.title, cwd=s.cwd,
                            status=status, transcript=s.path, user_named=s.named))
+    # Antigravity (agy): recently written or active-turn top-level transcripts; children attach to parent
+    agy_kids = agy_children(sessions, now)
+    for s in sessions:
+        if s.cli != "agy" or s.subagent:
+            continue
+        age = now - s.written
+        if age > max(CODEX_BUSY_SECONDS, ACTIVE_SECONDS):
+            continue
+        turn = _agy_turn(s.path) if s.path.endswith(".jsonl") else ""
+        if (turn == "working" and age <= CODEX_BUSY_SECONDS) or age <= 30:
+            status = "busy"
+        elif age <= ACTIVE_SECONDS:
+            status = "idle"
+        else:
+            continue
+        out.append(Running(cli="agy", session_id=s.id, name=s.title, cwd=s.cwd,
+                           status=status, transcript=s.path, user_named=s.named))
+        if s.path:
+            _AGY_SEEN[s.path] = s.id
     for r in out:
         if r.transcript:
             r.activity = activity(r.transcript)
@@ -435,10 +468,13 @@ def running(sessions: list[Session]) -> list[Running]:
                 r.jobs = codex_jobs(r.transcript, now)
                 _SEEN[r.transcript] = r.session_id
         r.subagents += children.get(r.session_id, [])
+        if r.cli == "agy":
+            r.subagents += agy_kids.get(r.session_id, [])
     return out
 
 
 _turn = by_file(insight.codex_turn)  # every refresh asks; an unchanged rollout is not re-read
+_agy_turn = by_file(insight.agy_turn)
 _CODEX_META: dict[str, dict] = {}
 _CHILDREN: dict[str, list[str]] = {}  # parent id -> child rollouts of the last listing (the daemon re-asks their turns)
 _SEEN: dict[str, str] = {}            # Codex rollouts the panes/listing asked about: the daemon watches them
@@ -496,6 +532,23 @@ def codex_children(sessions: list[Session], now: float) -> dict[str, list[SubAge
                 mtime=s.written, activity=activity(s.path)))
     _CHILDREN.clear()
     _CHILDREN.update(seen)
+    return kids
+
+
+def agy_children(sessions: list[Session], now: float) -> dict[str, list[SubAgent]]:
+    """parent agy conversation id -> its running sub-agents."""
+    kids: dict[str, list[SubAgent]] = {}
+    for s in sessions:
+        if s.cli != "agy" or not s.subagent or not s.parent_id:
+            continue
+        age = now - s.written
+        if age > CODEX_BUSY_SECONDS:
+            continue
+        turn = _agy_turn(s.path) if s.path.endswith(".jsonl") else ""
+        if (turn == "working" and age <= CODEX_BUSY_SECONDS) or (not turn and age <= ACTIVE_SECONDS):
+            kids.setdefault(s.parent_id, []).append(SubAgent(
+                name=s.title[:30] or "subagent", description=s.title, kind="agy", model="",
+                mtime=s.written, activity=activity(s.path) if s.path.endswith(".jsonl") else ""))
     return kids
 
 
@@ -588,4 +641,22 @@ def _codex_counts(now: float) -> list[tuple[str, int, int, int]]:
             del _SEEN[path]
         elif path.startswith(home):
             out.append((sid, sum(_child_running(c, now) for c in _CHILDREN.get(sid, [])), 0, codex_jobs(path, now)))
+    return out
+
+
+_AGY_SEEN: dict[str, str] = {}
+
+
+def _agy_counts(now: float) -> list[tuple[str, str]]:
+    from . import insight
+    out = []
+    for path, sid in list(_AGY_SEEN.items()):
+        try:
+            fresh = now - os.path.getmtime(path) <= ACTIVE_SECONDS
+        except OSError:
+            fresh = False
+        if not fresh:
+            del _AGY_SEEN[path]
+        else:
+            out.append((sid, insight.agy_turn(path)))
     return out

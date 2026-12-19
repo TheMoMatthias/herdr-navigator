@@ -146,6 +146,31 @@ def to_tab(pane_id: str, tab_id: str, target_pane: str, split_dir: str = "right"
     return f"↦ {pane_id} → {tab_id}"
 
 
+def anchor(snap: dict | None = None) -> tuple[str, str] | None:
+    """(tab, pane) a session can be shown beside: the pane you opened the Navigator from, else the
+    focused one. None when the Navigator itself is what has focus (it is no place for a session)."""
+    snap = snap or herdr.snapshot()
+    me = os.environ.get("NAV_SELF_PANE", "")
+    pane = (os.environ.get("HERDR_ACTIVE_PANE_ID", "") if me else "") or snap.get("focused_pane_id", "")
+    info = next((p for p in snap.get("panes", []) if p["pane_id"] == pane), None)
+    if not info or pane == me or info.get("label") == "Navigator":
+        return None
+    return info.get("tab_id", ""), pane
+
+
+def show_beside(pane_id: str, snap: dict | None = None) -> str:
+    """Put a session's pane into the tab you are looking at, as a split beside your pane. The
+    process keeps running; a tab left empty by the move closes by itself."""
+    snap = snap or herdr.snapshot()
+    here = anchor(snap)
+    if not here:
+        raise RuntimeError("Open the Navigator from the tab you want to split (F1 inside that tab).")
+    tab, target = here
+    if next((p.get("tab_id") for p in snap.get("panes", []) if p["pane_id"] == pane_id), None) == tab:
+        raise RuntimeError("That session is already in this tab.")
+    return to_tab(pane_id, tab, target, "right").replace("→", "beside your pane in")
+
+
 def rename(pane_id: str, label: str) -> str:
     if label:
         herdr.run("pane", "rename", pane_id, label)

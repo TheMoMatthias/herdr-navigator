@@ -48,6 +48,8 @@ class Agent:
     seq: int = 0                 # herdr's state_change_seq: higher = changed state more recently
     bg_working: bool = False     # herdr says idle, but background work runs: shown as working
     headless: bool = False       # an outside session a program started (claude -p, SDK): never mirrored
+    model: str = ""              # active model id when known (e.g. gemini-4-neon-high)
+    tab_number: int = 0          # tab order inside the workspace for stable sorting
 
     @property
     def in_herdr(self) -> bool:
@@ -255,6 +257,65 @@ def forget_sessions() -> None:
     _SESSIONS = (0.0, None)
 
 
+def _is_shell_title(title: str) -> bool:
+    base = os.path.basename(title.strip()).lower()
+    return base in ("", "powershell.exe", "pwsh.exe", "cmd.exe", "bash", "bash.exe", "zsh", "sh", "agy", "agy.exe", "agi", "gemini")
+
+
+def _clean_term_title(cli: str, title: str, tab_label: str = "") -> str:
+    t = title.strip()
+    if cli == "agy":
+        for pfx in ("Antigravity CLI · ", "Antigravity · "):
+            if t.startswith(pfx):
+                t = t[len(pfx):].strip()
+                break
+        if _is_shell_title(t):
+            lbl = tab_label.strip()
+            return lbl if lbl and not lbl.isdigit() else "Antigravity (Gemini)"
+    return t
+
+
+def _match_pane_session(a: dict, tab_label: str, all_sessions: list[Session], claimed_ids: set[str],
+                        pane_hints: dict | None = None) -> str:
+    """When herdr has no agent_session (e.g. agy/gemini), match a pane to its session on disk."""
+    cli = a.get("agent", "")
+    if cli not in ("agy", "gemini"):
+        return ""
+    pane_id = a.get("pane_id", "")
+    if pane_hints and pane_id in pane_hints:
+        hint_sid = str((pane_hints[pane_id] or {}).get("sid") or "")
+        if hint_sid and hint_sid not in claimed_ids:
+            for s in all_sessions:
+                if s.id == hint_sid and s.cli == cli:
+                    return s.id
+    cwd = a.get("cwd", "")
+    cwd_key = projects.key(cwd) if cwd else ""
+    proj_root = projects.resolve(cwd).root if cwd else ""
+    cands = [s for s in all_sessions if s.cli == cli and not s.subagent and s.id not in claimed_ids]
+    same_cwd = [s for s in cands if cwd_key and projects.key(s.cwd) == cwd_key]
+    pool = same_cwd or ([s for s in cands if proj_root and s.project.root == proj_root] if proj_root else [])
+    if not pool:
+        return ""
+    raw_title = (a.get("terminal_title_stripped") or a.get("terminal_title") or "").strip()
+    clean = _clean_term_title(cli, raw_title)
+    if clean and clean != "Antigravity (Gemini)":
+        for s in pool:
+            if s.title and s.title.strip().lower() == clean.lower():
+                return s.id
+    lbl = tab_label.strip()
+    if lbl and not lbl.isdigit():
+        for s in pool:
+            if s.title and s.title.strip().lower() == lbl.lower():
+                return s.id
+    if _is_shell_title(raw_title):
+        recent = [s for s in pool if time.time() - s.written <= 3600]
+        if recent:
+            return max(recent, key=lambda s: s.written).id
+        if len(pool) == 1:
+            return pool[0].id
+    return ""
+
+
 def build(with_sessions: bool = True) -> World:
     global _SNAP
     err, _SNAP = "", {}
@@ -272,12 +333,24 @@ def build(with_sessions: bool = True) -> World:
     seen_ids = set()
     by_session = {s.id: s for s in all_sessions}
     by_path = {os.path.normcase(s.path): s.id for s in all_sessions if s.path}
+    pane_hints: dict = {}
+    if with_sessions and any(a.get("agent") in ("agy", "gemini") for a in herdr_agents):
+        try:
+            from . import restore as _restore
+            pane_hints = _restore.load_panes()
+        except Exception:
+            pane_hints = {}
     mirrors = mirror_panes()
     kids = None
+    agy_kids = None
+    tab_numbers = {t["tab_id"]: int(t.get("number") or 0) for w in workspaces for t in w.tabs if t.get("tab_id")}
     for a in herdr_agents:
         if a["pane_id"] in mirrors or is_plugin_pane(a.get("cwd", "")):
             continue  # a mirror pane stands in for an outside session: listed once, below
         sid = session_ref(a.get("agent_session"), by_path)
+        tab_lbl = tab_labels.get(a.get("tab_id", ""), "")
+        if not sid:
+            sid = _match_pane_session(a, tab_lbl, all_sessions, seen_ids, pane_hints)
         cwd = a.get("cwd", "")
         r = run_by_id.get(sid)
         seen_ids.add(sid)
@@ -285,7 +358,11 @@ def build(with_sessions: bool = True) -> World:
         if not r and a.get("agent") == "codex" and sid in by_session:  # idle long enough to drop off the running list, its terminals may still run
             kids = kids if kids is not None else live.codex_children(all_sessions, time.time())
             subs, jobs = live.codex_work(by_session[sid], kids, time.time())
-        term_title = a.get("terminal_title_stripped") or a.get("terminal_title") or ""
+        elif not r and a.get("agent") == "agy" and sid in by_session:
+            agy_kids = agy_kids if agy_kids is not None else live.agy_children(all_sessions, time.time())
+            subs = agy_kids.get(sid, [])
+        raw_title = a.get("terminal_title_stripped") or a.get("terminal_title") or ""
+        term_title = _clean_term_title(a.get("agent", ""), raw_title, tab_lbl)
         status = a.get("agent_status", "unknown")
         if r and r.cli == "claude" and status in ("done", "idle") and EXTERNAL_STATUS.get(r.status) == "working":
             status = "working"  # herdr keeps "done" until you visit the pane; Claude itself says it is busy again
@@ -297,6 +374,7 @@ def build(with_sessions: bool = True) -> World:
             tab_id=a.get("tab_id", ""), focused=bool(a.get("focused")), pid=r.pid if r else 0,
             activity=r.activity if r else "", subagents=subs, jobs=jobs, workflows=r.workflows if r else 0,
             seq=int(a.get("state_change_seq") or 0),
+            tab_number=tab_numbers.get(a.get("tab_id", ""), 0),
         ))
     mirror_of = {sid: pane for pane, sid in mirrors.items()}
     for r in running:
@@ -351,10 +429,15 @@ def build(with_sessions: bool = True) -> World:
         r, s = run_by_id.get(a.session_id), by_session.get(a.session_id)
         a.transcript = (r.transcript if r else "") or (s.path if s else "")
         a.context = insight.context(a.cli, a.transcript, a.session_id)
+        if a.context and a.context.model:
+            a.model = a.context.model
         if a.cli == "codex" and a.status == "unknown":
             # herdr cannot tell a Codex turn's end ("unknown"): the rollout can. "idle", not "done":
             # nothing records whether you looked, and a done that never clears would hold the queue forever
             a.status = insight.codex_turn(a.transcript) or a.status
+        elif a.cli == "agy" and a.transcript and a.status in ("unknown", "idle", "done"):
+            if insight.agy_turn(a.transcript) == "working":
+                a.status = "working"
         # a pending question means it waits for you, whatever herdr says: herdr shows a question
         # dialog as "done", or "working" while background agents run
         a.question = asks.pending(a.cli, a.transcript)
@@ -422,9 +505,14 @@ def _mtime(path: str) -> float:
 
 def rank(a: Agent) -> tuple:
     """Sort key used everywhere agents are listed (herdr's Agents panel and Spaces, the
-    Navigator): running, then needs you, then idle; the most recent change first within each,
-    agents in other windows after herdr's."""
-    return (RANK_ORDER.get(a.status, 9), 0 if a.in_herdr else 1, -a.seq)
+    Navigator): configurable via `[sidebar] agent_sort` ("stable", "provider", or "urgent")."""
+    mode = settings.load().agent_sort
+    if mode == "urgent":
+        return (RANK_ORDER.get(a.status, 9), 0 if a.in_herdr else 1, -a.seq)
+    urgent = 0 if a.status in ("blocked", "reply") else 1
+    if mode == "provider":
+        return (urgent, 0 if a.in_herdr else 1, a.cli.lower(), a.tab_number or 999999, a.display.lower(), a.pane_id)
+    return (urgent, 0 if a.in_herdr else 1, a.tab_number or 999999, a.display.lower(), a.pane_id)
 
 
 def age(ts: float) -> str:

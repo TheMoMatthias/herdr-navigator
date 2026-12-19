@@ -200,6 +200,35 @@ def session_lines(label: str, agents: list, folded: bool = False) -> list[str]:
     return [r[0] for r in session_rows(label, agents, folded)]
 
 
+PROVIDER_LABEL = {
+    "claude": "Claude",
+    "agy": "Gemini",
+    "gemini": "Gemini",
+    "codex": "Codex",
+    "pi": "Pi",
+    "opencode": "OpenCode",
+    "kilo": "Kilo",
+    "qwen": "Qwen",
+    "copilot": "Copilot",
+    "droid": "Droid",
+    "amp": "Amp",
+    "cline": "Cline",
+    "cursor": "Cursor",
+    "cursor-agent": "Cursor",
+    "hermes": "Hermes",
+}
+
+
+def sidebar_name(a) -> str:
+    """Session name shown in herdr's sidebar, prefixed with its provider so every CLI is distinct."""
+    name = a.display
+    cli = getattr(a, "cli", "")
+    provider = PROVIDER_LABEL.get(cli, cli.capitalize() if cli else "")
+    if provider and not name.lower().startswith(provider.lower()):
+        return f"{provider} · {name}"
+    return name
+
+
 def session_rows(label: str, agents: list, folded: bool = False) -> list[tuple[str, str]]:
     """(line, ↳ mark) per session: the indented lines a Space shows under itself: one per session, urgent first. A worktree
     Space already named after its only session shows none (it would just repeat the name). A
@@ -208,7 +237,7 @@ def session_rows(label: str, agents: list, folded: bool = False) -> list[tuple[s
     if len(agents) == 1 and agents[0].display.strip().lower() == label.strip().lower():
         return []
     hidden = [a for a in agents if a.status not in model.NEEDS_YOU] if folded else []
-    lines = [(f"{'↗' if not a.in_herdr else SIDE_ICON.get(a.status, '·')} {a.display[:room(16, 30)]}", work_mark(a))
+    lines = [(f"{'↗' if not a.in_herdr else SIDE_ICON.get(a.status, '·')} {sidebar_name(a)[:room(16, 30)]}", work_mark(a))
              for a in agents if a not in hidden]
     if hidden:
         lines.append((f"+{len(hidden)} folded", ""))
@@ -225,9 +254,19 @@ BANDS = {"working": "working", "blocked": "needs you", "reply": "needs you", "do
 # (setup.MARK_TOKEN): ! needs you (orange), ✓ done (green), and a working session gets the same
 # pulsing dot as its project heading ($spulse). Idle shows nothing.
 STATE_MARK = {"needs you": "!", "done": "✓"}
+STABLE_MARK = {
+    "blocked": "! blocked",
+    "reply": "! reply",
+    "done": "✓ done",
+    "working": "working",
+    "idle": "idle",
+    "inactive": "inactive",
+}
 
 
 def state_mark(a) -> str:
+    if settings.load().agent_sort != "urgent":
+        return STABLE_MARK.get(getattr(a, "status", ""), "")
     return STATE_MARK.get(band(a), "")
 
 
@@ -250,16 +289,21 @@ def agent_tree(agents: list, folded: dict | None = None) -> list[tuple]:
     is also a mark at the row's end (state_mark, row_pulse). A
     folded project shows only the agents that need you (or its first agent, to carry the heading)."""
     folded = folded or {}
+    mode = settings.load().agent_sort
     agents = [a for a in agents if a.in_herdr]
     first: dict[str, tuple] = {}
     for a in agents:
-        first[a.project.root] = min(first.get(a.project.root, (99,)), model.rank(a))
+        if mode == "urgent":
+            first[a.project.root] = min(first.get(a.project.root, (99,)), model.rank(a))
+        else:
+            urg = 0 if a.status in ("blocked", "reply") else 1
+            first[a.project.root] = min(first.get(a.project.root, (99,)), (urg,))
     agents.sort(key=lambda a: (first[a.project.root], a.project.name.lower(), model.rank(a), a.display.lower()))
     out = []
     # every name padded to the longest shown one, then ↳N padded likewise: the context bars and the
     # state marks after them each form one column
-    cap = room(28, 34)
-    width = max((len(x.display[:cap]) for x in agents), default=0)
+    cap = room(28, 26) if mode == "urgent" else room(38, 24)
+    width = max((len(sidebar_name(x)[:cap]) for x in agents), default=0)
     wide = max((len(work_mark(x)) for x in agents), default=0)
     for i, a in enumerate(agents):
         group = [x for x in agents if x.project.root == a.project.root]
@@ -274,14 +318,18 @@ def agent_tree(agents: list, folded: dict | None = None) -> list[tuple]:
             more = len(group) - len(shown)
             head = f"{'▸' if shut else '▾'} {a.project.name[:room(14, 30)]}"
             tally = "  ".join(filter(None, (side_counts(group), f"+{more} folded" if more else "")))
-        mine = [x for x in shown if band(x) == band(a)]
-        # a quiet caption over each band ("working 3"), its sessions an indented list below it (no
-        # tree lines: they broke at every caption); the state is the mark at the row's end
-        sub = f"{band(a)} {len(mine)}" if a is mine[0] else ""
-        name, w = a.display[:cap], work_mark(a)
-        line = PAD * 2 + f"{SIDE_ICON.get(a.status, '·')} {name}" + PAD * (width - len(name))
+        if mode == "urgent":
+            mine = [x for x in shown if band(x) == band(a)]
+            # a quiet caption over each band ("working 3"), its sessions an indented list below it
+            sub = f"{band(a)} {len(mine)}" if a is mine[0] else ""
+        else:
+            sub = ""
+        name, w = sidebar_name(a)[:cap], work_mark(a)
+        pad_name = " " * (width - len(name))
         if wide:
-            line += PAD * 2 + w + PAD * (wide - len(w))
+            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '·')} {name}" + pad_name + "  " + w + " " * (wide - len(w)) + (PAD if not w else "")
+        else:
+            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '·')} {name}" + pad_name + PAD
         # herdr indents an entry's 2nd and later rows by two columns: whichever row comes first in
         # an entry without the heading gets the same two-column pad, so every row lines up
         if not head:
@@ -435,7 +483,8 @@ def sync(force: bool = False) -> None:
             _report("workspace", w.id, f"b{i + 1}", rows[i][1] if i < len(rows) else "", old, sent, seq)
         _report("workspace", w.id, "outside", "", old, sent, seq)  # now part of the session rows
         for i in range(SESSION_ROWS):
-            _report("workspace", w.id, f"s{i + 1}", lines[i] if i < len(lines) else "", old, sent, seq)
+            _report("workspace", w.id, f"s{i + 1}",
+                    "" if cfg.compact_spaces else (lines[i] if i < len(lines) else ""), old, sent, seq)
         # a worktree workspace is named after the session(s) working in it, as your CLI shows them
         if w.linked_worktree and cfg.auto_name:
             names = sorted({a.display for a in mine if a.display})
@@ -509,12 +558,22 @@ def sync(force: bool = False) -> None:
     if force:  # otherwise the daemon checks every VIEW_EVERY: each probe redraws herdr's UI
         ensure_view()
 
+    snap_agents = {a.get("pane_id"): a for a in (world.snapshot or {}).get("agents", []) if a.get("pane_id")}
     for a in world.agents:
         if a.in_herdr:  # mirror panes report their own tokens
             subs = work_mark(a)  # the $subagents token: ↳N background work
             _report("pane", a.pane_id, "project", a.project.label, old, sent, seq)
-            _report("pane", a.pane_id, "session", a.display, old, sent, seq)
+            _report("pane", a.pane_id, "session", sidebar_name(a), old, sent, seq)
             _report("pane", a.pane_id, "subagents", subs, old, sent, seq)
+            if a.session_id and a.cli in ("agy", "gemini") and not (snap_agents.get(a.pane_id, {}).get("agent_session") or {}).get("value"):
+                sk = f"pane:{a.pane_id}:agent-session"
+                if old.get(sk) != a.session_id:
+                    args = ["pane", "report-agent-session", a.pane_id, "--source", SOURCE,
+                            "--agent", a.cli, "--seq", next(_SEQ), "--agent-session-id", a.session_id]
+                    if a.transcript:
+                        args += ["--agent-session-path", a.transcript]
+                    herdr.run(*args, check=False)
+                sent[sk] = a.session_id
     _flush(sent)
     _save_sent(sent, started, force)
     if cfg.sort_spaces:

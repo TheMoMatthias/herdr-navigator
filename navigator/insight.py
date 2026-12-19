@@ -32,6 +32,7 @@ TAIL = 600_000
 class Context:
     used: int
     window: int
+    model: str = ""
 
     @property
     def pct(self) -> int:
@@ -165,7 +166,7 @@ def context(cli: str, path: str, sid: str = "") -> Context | None:
         at = codex_compact_at()
     else:
         at = _COMPACT_AT.get(cli, lambda w: 0)(model_window) if model_window else 0
-    return Context(used, min(at, model_window) if at else model_window)
+    return Context(used, min(at, model_window) if at else model_window, model=model)
 
 
 @by_file
@@ -224,6 +225,8 @@ def _reading(cli: str, path: str) -> tuple | None:
         return _qwen_reading(lines)
     if cli == "gemini":
         return _gemini_reading(path, lines)
+    if cli == "agy":
+        return _agy_reading(lines)
     return None
 
 
@@ -232,7 +235,10 @@ def _reading(cli: str, path: str) -> tuple | None:
 # Context windows of models these CLIs commonly run, under `[context]` (which wins). Longest
 # key contained in the model id wins, as there.
 WINDOWS = {
-    "gemini": 1_048_576, "qwen3-coder-plus": 1_000_000, "qwen3-coder": 262_144, "qwen3-max": 262_144,
+    "gemini": 1_048_576, "gemini-4": 1_048_576, "gemini-3": 1_048_576,
+    "gemini-2.5": 1_048_576, "gemini-2.0": 1_048_576, "gemini-1.5": 1_048_576,
+    "neon": 1_048_576, "hydrogen": 1_048_576, "carbon": 1_048_576,
+    "qwen3-coder-plus": 1_000_000, "qwen3-coder": 262_144, "qwen3-max": 262_144,
     "claude": 200_000, "gpt-5": 400_000, "gpt-4.1": 1_047_576, "o3": 200_000, "o4-mini": 200_000,
     "kimi-k2": 262_144, "glm-4.5": 131_072, "glm-4.6": 200_000, "deepseek": 128_000,
     "grok-code": 256_000, "grok-4": 256_000,
@@ -320,6 +326,19 @@ def _gemini_reading(path: str, lines: list[str]) -> tuple | None:
     for rec in recs:
         used = int((rec.get("tokens") or {}).get("input") or 0)
         if rec.get("type") == "gemini" and used:
+            model = str(rec.get("model") or "")
+            return used, _known_window(model), model, ""
+    return None
+
+
+def _agy_reading(lines: list[str]) -> tuple | None:
+    """Antigravity CLI: `type: "PLANNER_RESPONSE"` records with `input_tokens`,
+    `cache_read_tokens`, and `model`."""
+    for rec in _records(lines, '"PLANNER_RESPONSE"'):
+        if rec.get("type") != "PLANNER_RESPONSE":
+            continue
+        used = int(rec.get("input_tokens") or 0) + int(rec.get("cache_read_tokens") or 0)
+        if used:
             model = str(rec.get("model") or "")
             return used, _known_window(model), model, ""
     return None
@@ -451,6 +470,14 @@ def last_answer(cli: str, path: str, limit: int = 8000) -> str:
                 t = _text(p.get("content")).strip()
             else:
                 continue
+        elif cli == "agy":
+            if rec.get("type") != "PLANNER_RESPONSE":
+                continue
+            t = _text(rec.get("content")).strip()
+        elif cli == "gemini":
+            if rec.get("type") != "gemini":
+                continue
+            t = _text(rec.get("content")).strip()
         else:
             return ""
         if t:
@@ -460,7 +487,7 @@ def last_answer(cli: str, path: str, limit: int = 8000) -> str:
 
 def _epoch_of(rec: dict) -> float:
     from datetime import datetime
-    ts = rec.get("timestamp", "")
+    ts = rec.get("timestamp") or rec.get("created_at") or ""
     try:
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp() if ts else 0.0
     except ValueError:
@@ -470,12 +497,16 @@ def _epoch_of(rec: dict) -> float:
 @by_file
 def last_answer_at(cli: str, path: str) -> float:
     """When the agent last said something (epoch seconds), 0 if unknown or the CLI has no parser."""
-    if cli not in ("claude", "codex"):
+    if cli not in ("claude", "codex", "agy", "gemini"):
         return 0.0  # any timestamped record would be a wrong answer
     for ln in reversed(_tail(path)):
         if cli == "claude" and '"assistant"' not in ln:
             continue
         if cli == "codex" and "task_complete" not in ln and "agent_message" not in ln:
+            continue
+        if cli == "agy" and '"PLANNER_RESPONSE"' not in ln:
+            continue
+        if cli == "gemini" and '"gemini"' not in ln:
             continue
         try:
             rec = json.loads(ln)
@@ -484,6 +515,10 @@ def last_answer_at(cli: str, path: str) -> float:
         p = rec.get("payload") or {}
         # Codex: the turn ending (sub-agents' inter-agent agent_message lines have no `message`)
         if cli == "codex" and p.get("type") != "task_complete" and not (p.get("type") == "agent_message" and p.get("message")):
+            continue
+        if cli == "agy" and rec.get("type") != "PLANNER_RESPONSE":
+            continue
+        if cli == "gemini" and rec.get("type") != "gemini":
             continue
         t = _epoch_of(rec)
         if t:
@@ -516,6 +551,31 @@ def codex_turn(path: str) -> str:
                     return "working"  # no end marker in the last 8 MB: a turn is running
                 n *= 4
     except OSError:
+        return ""
+
+
+def agy_turn(path: str) -> str:
+    """'working' while an Antigravity (agy) turn or tool call is in progress, 'idle' when the
+    last record is a completed assistant reply without pending tool calls, '' when unknown."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            f.seek(max(0, size - 64 * 1024))
+            lines = [ln.strip() for ln in f.read().splitlines() if ln.strip()]
+        if not lines:
+            return ""
+        d = json.loads(lines[-1].decode("utf-8", "replace"))
+        if not isinstance(d, dict):
+            return ""
+        if d.get("status") == "RUNNING":
+            return "working"
+        t = d.get("type", "")
+        if t in ("USER_INPUT", "GENERIC"):
+            return "working"
+        if t == "PLANNER_RESPONSE":
+            return "working" if d.get("tool_calls") else "idle"
+        return ""
+    except (OSError, ValueError):
         return ""
 
 

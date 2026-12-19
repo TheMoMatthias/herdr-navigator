@@ -115,6 +115,10 @@ def herdr_config_path() -> Path:
 # accent: project headings; bg: what their glow fades towards.
 PALETTES = {
     "catppuccin": {"accent": "#89b4fa", "bg": "#1e1e2e"},
+    "terminal": {"accent": "#d0d0d0", "bg": "#1c1c1c"},
+    "one-dark": {"accent": "#e5c07b", "bg": "#21252b"},
+    "vesper": {"accent": "#ffc799", "bg": "#101010"},
+    "gruvbox": {"accent": "#ebdbb2", "bg": "#1d2021"},
 }
 DEFAULT_PALETTE = {"accent": "#ebdbb2", "bg": "#1d2021"}
 
@@ -126,7 +130,19 @@ def herdr_theme() -> str:
         return ""
 
 
-PALETTE = PALETTES.get(herdr_theme().split("-")[0].lower(), DEFAULT_PALETTE)
+def _active_palette() -> dict[str, str]:
+    from . import themes
+    try:
+        cfg = tomlkit.parse(herdr_config_path().read_text(encoding="utf-8"))
+        detected = themes.detect_theme(cfg)
+        if detected in themes.CUSTOM_THEMES:
+            return themes.CUSTOM_THEMES[detected]["palette"]
+    except (OSError, ValueError, TypeError, AttributeError):
+        detected = ""
+    return PALETTES.get((detected or herdr_theme()).split("-")[0].lower(), DEFAULT_PALETTE)
+
+
+PALETTE = _active_palette()
 TREE = {"fg": MUTED}
 QUIET = "#928374"  # captions, context bars, ↳
 
@@ -325,7 +341,7 @@ def install(doc, added: dict) -> list[str]:
     for e in keep:
         bar.append(e)
     bar.append(_inline({"type": "command", "command": status_command(),
-                        "interval_seconds": 3, "timeout_seconds": 10}))  # a busy machine needs >4 s
+                        "interval_seconds": 1, "timeout_seconds": 10}))  # fast tab-bar refresh
     bar.multiline(True)
     added["status"] = True
 

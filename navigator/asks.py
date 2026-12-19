@@ -109,6 +109,38 @@ def _codex(lines: list[str]) -> Question | None:
     return Question(str(q.get("question") or q.get("prompt") or q.get("title") or "").strip(), opts, False, len(qs) - 1)
 
 
+def _agy(lines: list[str]) -> Question | None:
+    """Detect an unanswered ask_question tool call at the tail of an agy transcript.jsonl."""
+    pending_args = None
+    for raw in lines:
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        t = d.get("type", "")
+        if t == "PLANNER_RESPONSE":
+            for tc in d.get("tool_calls") or []:
+                if isinstance(tc, dict) and tc.get("name") == "ask_question":
+                    pending_args = tc.get("args") or {}
+        elif t in ("USER_INPUT", "TOOL_RESPONSE", "GENERIC"):
+            pending_args = None
+    if not isinstance(pending_args, dict):
+        return None
+    qs = pending_args.get("questions")
+    if isinstance(qs, str):
+        try:
+            qs = json.loads(qs)
+        except ValueError:
+            qs = []
+    if not isinstance(qs, list) or not qs:
+        return None
+    q = qs[0] if isinstance(qs[0], dict) else {}
+    opts = [o.get("label", "") if isinstance(o, dict) else str(o) for o in (q.get("options") or [])]
+    return Question(str(q.get("question") or "").strip(), opts, bool(q.get("is_multi_select")), max(0, len(qs) - 1))
+
+
 @by_file
 def pending(cli: str, transcript: str) -> Question | None:
     if not transcript:
@@ -118,4 +150,6 @@ def pending(cli: str, transcript: str) -> Question | None:
         return _claude(lines)
     if cli == "codex":
         return _codex(lines)
+    if cli == "agy":
+        return _agy(lines)
     return None

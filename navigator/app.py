@@ -28,6 +28,7 @@ from . import keys as keymap
 from . import arrange, attention, history, launch, layouts, model, panes, settings, sidebar, sync, uiwidth
 from .model import STATE_ICON, Agent, World, age, summarize
 from .settings_ui import SettingsPane
+from .control_ui import ControlPane
 from .startup_ui import ContextMenu, Digest, FinishWorktree, HelpScreen, NewSession, Prompt, StartupPane, UsagePane
 from . import ui
 from .ui import Btn, Field
@@ -36,24 +37,25 @@ STATE_STYLE = {"blocked": "bold #fe8019", "reply": "bold #fe8019", "done": "bold
                "inactive": "dim italic", "unknown": "dim"}
 NEEDS_YOU = model.NEEDS_YOU
 CLI_STYLE = {
-    "claude": "#d97757", "codex": "#10a37f", "pi": "#7aa2f7", "opencode": "#e5c07b", "kilo": "#f8f675",
+    "claude": "#d97757", "agy": "#89b4fa", "codex": "#10a37f", "pi": "#7aa2f7", "opencode": "#e5c07b", "kilo": "#f8f675",
     "gemini": "#4796e3", "qwen": "#8b7cf6", "copilot": "#a371f7", "droid": "#ff7b39", "amp": "#f34e3f",
     "cline": "#56b6c2", "cursor": "#c8c8c8", "cursor-agent": "#c8c8c8", "hermes": "#d4a72c",
 }
 
 
 # Order of the "+ New" picker and the CLI filter; anything else follows alphabetically.
-CLI_ORDER = ["claude", "codex", "pi", "opencode", "kilo", "gemini", "qwen", "copilot",
+CLI_ORDER = ["claude", "agy", "codex", "pi", "opencode", "kilo", "gemini", "qwen", "copilot",
              "droid", "amp", "cline", "cursor", "hermes"]
-CLI_NEW_KEY = {"claude": "c", "codex": "x", "pi": "e", "opencode": "u", "kilo": "y"}
+CLI_NEW_KEY = {"claude": "c", "agy": "A", "codex": "x", "pi": "e", "opencode": "u", "kilo": "y"}
 CLI_SHORT = {"opencode": "opencd", "copilot": "copilt", "cursor-agent": "cursor"}
+CLI_LABEL = {"agy": "agy (Antigravity · Gemini)", "gemini": "gemini (Gemini CLI)"}
 TAG_WIDTH = 6
 
 
 def cli_tag(cli: str) -> Text:
     """The source CLI as a coloured fixed-width name, so titles after it line up."""
     name = CLI_SHORT.get(cli, cli or "?")[:TAG_WIDTH]
-    return Text(name.ljust(TAG_WIDTH), style="dim")  # one tone: the name says which CLI
+    return Text(name.ljust(TAG_WIDTH), style=CLI_STYLE.get(cli, "dim"))
 
 
 def cli_rank(cli: str) -> tuple[int, str]:
@@ -61,7 +63,8 @@ def cli_rank(cli: str) -> tuple[int, str]:
 
 
 def installed_clis() -> list[str]:
-    """CLIs whose "new" command is on PATH, in picker order."""
+    """CLIs whose "new" command is on PATH (or known user install dir), in picker order."""
+    from . import startup
     launch_cfg = settings.load().launch
     out = []
     for key, cmd in launch_cfg.items():
@@ -70,10 +73,11 @@ def installed_clis() -> list[str]:
                 exe = shlex.split(cmd)[0]
             except ValueError:
                 continue
-            if shutil.which(exe):
+            if startup.resolve_cli_exe(exe):
                 out.append(key[:-4])
     return sorted(out, key=cli_rank)
-TABS = ["projects", "agents", "sessions", "panes", "usage", "settings"]
+TABS = ["projects", "sessions", "agents", "control", "settings", "panes", "usage"]
+SECONDARY_TABS = ("panes", "usage")
 # older keybindings and entry points; "recent" is Agents sorted by your last visit
 TAB_ALIAS = {"startup": "sessions", "resume": "sessions", "recent": "agents"}
 # Entry points that open a section of ⚙ Settings (F4 is the key cheat sheet).
@@ -111,10 +115,11 @@ HELP = {
               "Shift+arrows swap · Ctrl+arrows size. Shapes rearrange the tab; ＋ New tab ▾ opens a layout.\n"
               "Saved layouts restore from Projects (l)."),
     "usage": ("Usage: tokens per project and session",
-              "Today and 7 days, from Claude and Codex transcripts. Cache reads (cheap) shown apart."),
+              "Today and 7 days, from Claude, Codex, Antigravity and Gemini transcripts. Cache reads (cheap) shown apart."),
+    "control": ("Control: accounts, cleanup & system",
+                "Switch accounts, close idle sessions, relaunch, update/restart herdr, or open Layout/Usage."),
     "settings": ("Settings: what you set up once",
-                 "Logon: what reopens · Accounts: sign in, switch · Alerts: phone · Prompts: one-click prompts\n"
-                 "General: sidebar, lists · Keys: every key."),
+                 "Logon · Accounts · Alerts · Prompts · General · Keys."),
 }
 
 
@@ -492,11 +497,11 @@ class Navigator(App):
 
     BINDINGS = [
         Binding("1", "tab('projects')", "Projects", show=False),
-        Binding("2", "tab('agents')", "Agents", show=False),
-        Binding("3", "tab('sessions')", "Sessions", show=False),
-        Binding("4", "tab('panes')", "Layout", show=False),
-        Binding("5", "tab('usage')", "Usage", show=False),
-        Binding("6", "tab('settings')", "Settings", show=False),
+        Binding("2", "tab('sessions')", "Sessions", show=False),
+        Binding("3", "tab('agents')", "Agents", show=False),
+        Binding("4", "tab('control')", "Control", show=False),
+        Binding("5", "tab('settings')", "Settings", show=False),
+        Binding("6", "tab('panes')", "Layout", show=False),
         Binding("enter", "open", "Open", priority=False, key_display="⏎"),
         Binding("space", "toggle_sidebar", "Sidebar"),
         Binding("r", "resume_project", "Sessions"),
@@ -507,6 +512,7 @@ class Navigator(App):
         Binding("escape", "back", "Close"),
         # everything below works but stays out of the footer (buttons cover it)
         Binding("c", "new('claude')", "New Claude", show=False),
+        Binding("A", "new('agy')", "New Antigravity", show=False),
         Binding("N", "new_dialog", "New session…", show=False),
         Binding("x", "new('codex')", "New Codex", show=False),
         Binding("e", "new('pi')", "New Pi", show=False),
@@ -595,12 +601,13 @@ class Navigator(App):
                     with Vertical(id="proj-detail"):
                         yield Static(id="proj-info")
                         yield ClickTwiceTable(id="proj-items", show_header=False)
-            with TabPane("2 Agents", id="agents"):
-                with Horizontal(id="agent-new-bar", classes="bar"):
+            with TabPane("2 Sessions", id="sessions"):
+                yield StartupPane(id="startup-pane")
+            with TabPane("3 Agents", id="agents"):
+                with Horizontal(id="agent-bar", classes="bar"):
                     yield Btn("＋ In project", id="btn-new-proj-a", tooltip="Start an agent in the selected agent's project")
                     yield Btn("＋ New…", id="btn-new-any-a", tooltip="Start an agent in any folder")
                     yield Btn("📂 Open…", id="btn-open-dir-a", tooltip="Open a project folder as a Space")
-                with Horizontal(id="agent-bar", classes="bar"):
                     for label, f in AGENT_FILTERS:
                         yield Btn(label, id=f"flt-{f or 'all'}")
                     yield Static("", classes="grow")
@@ -621,9 +628,10 @@ class Navigator(App):
                                   tooltip="Send to the selected agent, or to every ● selected one")
                         yield Btn("☰ ▾", id="act-more",
                                   tooltip="Enter, Esc, Stop, compact, hand off, saved prompts")
-            with TabPane("3 Sessions", id="sessions"):
-                yield StartupPane(id="startup-pane")
-            with TabPane("4 Layout", id="panes"):
+            # Control, Settings, and Usage are built lazily on first opening (ensure_tab)
+            yield TabPane("4 Control", id="control")
+            yield TabPane("5 ⚙ Settings", id="settings")
+            with TabPane("Layout", id="panes"):
                 with Horizontal(id="shape-bar", classes="bar"):
                     for kind, label in arrange.SHAPES.items():
                         yield Btn(label, id=f"shape-{kind}", tooltip=f"Arrange this tab's panes: {label[2:].lower()}")
@@ -657,14 +665,15 @@ class Navigator(App):
                         yield Btn("⚠ Watch errors", id="pane-watch",
                                   tooltip="Tell me (toast + phone) when this pane prints FAILED, a traceback, Error: …")
                         yield Btn("✕ Close pane    Del", id="pop-close", variant="error")
-            # Usage and Settings are built the first time they are opened (ensure_tab): together
-            # ~130 widgets that every popup would otherwise compose and style before its first frame
-            yield TabPane("5 Usage", id="usage")
-            yield TabPane("6 ⚙ Settings", id="settings")
+            yield TabPane("Usage", id="usage")
         yield Footer(compact=True)
 
     async def on_mount(self) -> None:
-        await self.ensure_tab(self.start_tab)  # opened straight on Usage or Settings
+        tc = self.query_one("#tabs", TabbedContent)
+        for sec in SECONDARY_TABS:
+            if self.start_tab != sec:
+                tc.hide_tab(sec)
+        await self.ensure_tab(self.start_tab)  # opened straight on Control, Usage or Settings
         self.query_one("#proj-table", DataTable).add_columns("", "", "Project", "Agents", "Last")
         self.query_one("#agent-table", DataTable).add_columns("", "State", "CLI", "Agent", "Waits", "Ctx", "Project",
                                                               "Doing")
@@ -735,6 +744,8 @@ class Navigator(App):
         pane.show(world)
         if self.active_tab() == "usage" and self.query(UsagePane):
             self.query_one(UsagePane).load(world)
+        if self.query(ControlPane):
+            self.query_one(ControlPane).update_session_summary()
         nav_pane = os.environ.pop("NAV_PANE", None)  # right-click › Arrange panes: this pane selected
         if nav_pane:
             self.pane_selected = nav_pane
@@ -1157,7 +1168,8 @@ class Navigator(App):
         items = [("-head", f"New agent in {where[:30]}")]
         for cli in installed_clis():
             key = CLI_NEW_KEY.get(cli)
-            items.append((f"cli:{cli}", f"  {cli:<10}" + (f"  {key}" if key else "")))
+            label = CLI_LABEL.get(cli, cli)
+            items.append((f"cli:{cli}", f"  {label:<18}" + (f"  {key}" if key else "")))
         items.append(("dialog", "  … More options: name, worktree, model   N"))
         self.push_screen(ContextMenu(items, self._menu_below(widget)),
                          lambda c: c and c[0] != "-" and (self.action_new_dialog() if c == "dialog"
@@ -1331,9 +1343,13 @@ class Navigator(App):
             # worktrees with something running or open; the detail panel lists all of them
             show = [w for w in v.worktrees.values() if w.agents or w.workspace]
             show.sort(key=lambda w: (not w.agents, -max((s.mtime for s in w.sessions), default=0)))
-            if flt and flt not in v.project.name.lower() and not any(
-                    flt in w.label.lower() or any(flt in a.display.lower() for a in w.agents) for w in show):
-                continue
+            if flt:
+                proj_hit = flt in v.project.name.lower()
+                wt_hit = any(flt in w.label.lower() or any(flt in a.display.lower() or flt in a.cli.lower() for a in w.agents) for w in show)
+                agent_hit = any(flt in a.display.lower() or flt in a.cli.lower() for a in v.agents)
+                sess_hit = any(flt in s_.title.lower() or flt in s_.cli.lower() for s_ in v.sessions)
+                if not (proj_hit or wt_hit or agent_hit or sess_hit):
+                    continue
             here = self.current_project and v.project.root == self.current_project.root
             box = Text("●", style="bold") if v.in_sidebar else Text("")
             is_open = bool(flt) or not folded.get(v.project.root, False)
@@ -1378,6 +1394,10 @@ class Navigator(App):
             return
         agents = wt.agents if wt else v.agents
         sessions = wt.sessions if wt else v.sessions
+        flt = self.query_one("#proj-filter", Input).value.strip().lower()
+        if flt and flt not in v.project.name.lower() and not (wt and flt in wt.label.lower()):
+            agents = [a for a in agents if flt in a.display.lower() or flt in a.cli.lower()]
+            sessions = [s_ for s_ in sessions if flt in s_.title.lower() or flt in s_.cli.lower()]
         out = Text()
         out.append((wt.path if wt else v.project.path) or v.project.root, style="dim")
         extra = []
@@ -1577,6 +1597,8 @@ class Navigator(App):
             items += [("msg", "✉ Message it…  m"), ("enter", "⏎ Press Enter (accept)"), ("esc", "Esc (cancel)"),
                       ("stop", "^C Stop it"), ("compact", "⇣ Compact its context"), ("handoff", "⇢ Hand off its answer…"),
                       ("prompts", "☰ Saved prompts…"), ("relaunch", "↻ Relaunch it…"),
+                      ("beside", "▥ Show it beside my pane (split this tab)"),
+                      ("own-tab", "↦ Move it back to its own tab"),
                       ("mark", "Unselect for Send" if a.pane_id in self.marked else "Select for Send to many  Space"),
                       ("w-done", "Tell me when it finishes"),
                       ("w-chain", "When it finishes, hand its answer to…")]
@@ -1592,6 +1614,16 @@ class Navigator(App):
             if row is not None:
                 items.append(("logon", "☐ Don't reopen at logon" if row.ticked else "☑ Reopen at logon"))
         return items
+
+    @work(thread=True, exclusive=True, group="pane-op")
+    def move_agent_pane(self, how: str, pane: str, name: str) -> None:
+        """Split a session into the tab you are in (or send it back to a tab of its own)."""
+        try:
+            msg = panes.show_beside(pane) if how == "beside" else panes.to_new_tab(pane, name)
+        except Exception as e:
+            self.call_from_thread(self.notify, str(e)[:300], title="Not moved", severity="warning")
+            return
+        self.call_from_thread(self.exit, msg)  # the Navigator would cover the result
 
     def on_agent_menu(self, a, choice: str | None) -> None:
         from . import startup
@@ -1618,6 +1650,8 @@ class Navigator(App):
             self.fill_agents()
         elif choice == "relaunch":
             self.open_relaunch(a.cli, [a.pane_id])
+        elif choice in ("beside", "own-tab"):
+            self.move_agent_pane(choice, a.pane_id, a.display)
         elif choice == "w-done":
             from . import watch
             self.notify(watch.start("done", a.pane_id, a.display), timeout=4)
@@ -1750,6 +1784,8 @@ class Navigator(App):
             else:
                 proj = Text(a.project.label[:26], style="bold" if here else "")
             raw_doing = a.activity or a.title or ""
+            if a.model and a.cli in ("agy", "gemini") and a.model not in raw_doing:
+                raw_doing = f"[{a.model}] {raw_doing}" if raw_doing else a.model
             doing = Text("❓ " + clip(a.question.text, 52), style="bold #fe8019") if a.question else clip(raw_doing, 56)
             box = Text("●", style="bold") if a.pane_id in self.marked else ""
             waits = Text(age(a.waiting_since), style=STATE_STYLE.get(a.status, "")) \
@@ -1886,8 +1922,10 @@ class Navigator(App):
         pass  # the footer shows the keys that work on the current tab; tooltips explain buttons
 
     async def ensure_tab(self, tab: str) -> None:
-        """Build the Usage or Settings tab on its first opening."""
-        if tab == "usage" and not self.query(UsagePane):
+        """Build Control, Usage, or Settings on its first opening."""
+        if tab == "control" and not self.query(ControlPane):
+            await self.query_one("#control", TabPane).mount(ControlPane(id="control-pane"))
+        elif tab == "usage" and not self.query(UsagePane):
             await self.query_one("#usage", TabPane).mount(UsagePane(id="usage-pane"))
         elif tab == "settings" and not self.query(SettingsPane):
             await self.query_one("#settings", TabPane).mount(SettingsPane(self.settings_section, id="settings-pane"))
@@ -1935,7 +1973,10 @@ class Navigator(App):
         return True
 
     def action_tab(self, name: str) -> None:
-        self.query_one("#tabs", TabbedContent).active = name
+        tc = self.query_one("#tabs", TabbedContent)
+        if name in SECONDARY_TABS:
+            tc.show_tab(name)
+        tc.active = name
 
     def action_refresh(self) -> None:
         self.render_keys()
@@ -2007,13 +2048,14 @@ class Navigator(App):
         self.call_from_thread(self.apply_world, world)
 
     def action_new(self, cli: str) -> None:
+        from . import startup
         v, wt = self.selected()
         if not v:
             return
         if wt and wt.exists:
             p = model.projects.Project(v.project.root, v.project.name, wt.label, v.project.path, wt.path)
             self.finish(lambda: launch._open_in_tab(self.world, p, wt.path, f"{cli} {wt.label}",
-                                                    settings.load().launch.get(f"{cli}_new", cli), focus=False),
+                                                    startup.new_command(cli), focus=False),
                         busy=f"▶ starting {cli}…")
         else:
             self.finish(lambda: launch.new_agent(self.world, v.project, cli, focus=False), busy=f"▶ starting {cli}…")

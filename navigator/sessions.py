@@ -38,6 +38,7 @@ class Session:
     named: bool = False  # title is a name the user/provider gave it, not a first prompt
     empty: bool = False  # no conversation in the file: `claude --resume` answers "No conversation found"
     wrote: float = 0.0   # the file's last write when that differs from `mtime` (the last message)
+    parent_id: str = ""  # parent conversation/session id when this session is a sub-agent
 
     @property
     def written(self) -> float:
@@ -814,6 +815,104 @@ def _cline_sessions(cutoff: float) -> list[Session]:
     return out
 
 
+# --- Antigravity CLI (SQLite) ----------------------------------------------------------
+# ~/.gemini/antigravity-cli/conversation_summaries.db (agy CLI) and
+# ~/.gemini/antigravity/conversation_summaries.db (Antigravity app), table `conversation_summaries`;
+# transcripts live at <root>/brain/<conversation_id>/.system_generated/logs/transcript.jsonl.
+
+def _agy_roots() -> list[Path]:
+    env_home = os.environ.get("ANTIGRAVITY_HOME")
+    if env_home:
+        return [Path(env_home)]
+    roots: list[Path] = []
+    if env_cli := os.environ.get("ANTIGRAVITY_CLI_HOME"):
+        roots.append(Path(env_cli))
+    gemini = Path(os.environ.get("GEMINI_CLI_HOME") or Path.home()) / ".gemini"
+    for name in ("antigravity-cli", "antigravity"):
+        p = gemini / name
+        if p not in roots:
+            roots.append(p)
+    return roots
+
+
+def _agy_root() -> Path:
+    return _agy_roots()[0]
+
+
+def _agy_uri_to_path(raw: str) -> str:
+    """Extract the first local directory path from `workspace_uris` (file:// URI, JSON list, or path)."""
+    if not raw:
+        return ""
+    raw = raw.strip()
+    candidates: list[str] = []
+    if raw.startswith("["):
+        try:
+            arr = json.loads(raw)
+            if isinstance(arr, list):
+                candidates = [str(x).strip() for x in arr if x]
+        except ValueError:
+            candidates = [raw]
+    else:
+        candidates = [p.strip() for p in re.split(r"[\r\n,]+", raw) if p.strip()]
+    from urllib.parse import unquote, urlparse
+    for cand in candidates:
+        if cand.lower().startswith("file://"):
+            u = urlparse(cand)
+            p = unquote(u.path or "")
+            if os.name == "nt" and len(p) >= 3 and p[0] == "/" and p[2] == ":":
+                p = p[1:]
+            p = os.path.normpath(p)
+            if p:
+                return p
+        elif os.path.isabs(cand):
+            return os.path.normpath(cand)
+    return ""
+
+
+def _agy_sessions(cutoff: float) -> list[Session]:
+    best: dict[str, Session] = {}
+    for root in _agy_roots():
+        db = root / "conversation_summaries.db"
+        if not db.is_file():
+            continue
+        try:
+            con = sqlite3.connect(f"file:{db.as_posix()}?mode=ro", uri=True, timeout=1)
+            try:
+                rows = con.execute(
+                    "SELECT conversation_id, title, preview, last_modified_time, last_user_input_time,"
+                    " workspace_uris, parent_conversation_id, nesting_depth, source"
+                    " FROM conversation_summaries"
+                ).fetchall()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            continue
+        for sid, title, preview, mod_at, user_at, uris, parent, depth, source in rows:
+            mtime = _epoch(user_at) or _epoch(mod_at)
+            wrote = _epoch(mod_at)
+            cwd = _agy_uri_to_path(str(uris or "")) or str(Path.home())
+            if not sid or max(mtime, wrote) < cutoff:
+                continue
+            tr = root / "brain" / str(sid) / ".system_generated" / "logs" / "transcript.jsonl"
+            path = str(tr) if tr.is_file() else str(db)
+            title_s = _clean(str(title or ""))
+            prev_s = _clean(str(preview or ""))
+            sess = Session(
+                cli="agy", id=str(sid), cwd=cwd, named=bool(title_s),
+                title=_clip(title_s or prev_s or "(untitled)"), last_prompt=_clip(prev_s or title_s, 200),
+                branch="", mtime=mtime or wrote, wrote=wrote, path=path,
+                subagent=bool(parent or (depth and int(depth) > 0)),
+                origin=str(source or "cli"),
+                parent_id=str(parent or ""),
+            )
+            prev = best.get(sess.id)
+            if prev is None or sess.written > prev.written or (
+                sess.written == prev.written and sess.path.endswith(".jsonl") and not prev.path.endswith(".jsonl")
+            ):
+                best[sess.id] = sess
+    return list(best.values())
+
+
 def _epoch(v) -> float:
     """Unix seconds from seconds, milliseconds or an ISO string; 0 when unknown."""
     if v in (None, ""):
@@ -893,7 +992,7 @@ def load_sessions(include_hidden: bool = False) -> list[Session]:
             if include_hidden or is_listed(s):
                 out.append(s)
     db_sessions = [s for cli, db in SQLITE_STORES.items() for s in _sqlite_sessions(cli, db(), cutoff)]
-    for s in db_sessions + _hermes_sessions(cutoff) + _cline_sessions(cutoff):
+    for s in db_sessions + _hermes_sessions(cutoff) + _cline_sessions(cutoff) + _agy_sessions(cutoff):
         if include_hidden or is_listed(s):
             out.append(s)
     if fresh != entries:  # unchanged (the usual case): no rewrite of the whole cache

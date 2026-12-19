@@ -66,3 +66,51 @@ def set_size(size: int) -> str:
             pr["font"]["size"] = size
     jsonfile.write(p, d, indent=4)
     return f"Font size {size}: Windows Terminal applies it to every tab right away"
+
+
+NEUTRAL_DARK_SCHEME = {
+    "name": "Navigator Neutral Dark",
+    "background": "#0C0C0C",
+    "foreground": "#E4E4E7",
+    "cursorColor": "#E4E4E7",
+    "selectionBackground": "#27272A",
+    "black": "#18181B",
+    "red": "#E06C75",
+    "green": "#98C379",
+    "yellow": "#E5C07B",
+    "blue": "#9DB2CE",
+    "purple": "#C678DD",
+    "cyan": "#8ABEB7",
+    "white": "#D4D4D8",
+    "brightBlack": "#71717A",
+    "brightRed": "#F87171",
+    "brightGreen": "#A3E635",
+    "brightYellow": "#FACC15",
+    "brightBlue": "#B8C7DC",
+    "brightPurple": "#D8B4FE",
+    "brightCyan": "#A5F3FC",
+    "brightWhite": "#FAFAFA",
+}
+
+
+def set_neutral_dark() -> str:
+    """Install and activate a neutral dark Windows Terminal scheme (tones down harsh ANSI blue)."""
+    p = settings_file()
+    if not p:
+        return "✗ no Windows Terminal settings found"
+    try:
+        d = _load(p)
+    except (OSError, ValueError) as e:
+        return f"✗ Windows Terminal's settings.json could not be read ({e})"
+    backup = p.with_name(p.name + ".navigator-backup")
+    if not backup.exists():
+        shutil.copy2(p, backup)
+    schemes = [s for s in d.get("schemes", []) if isinstance(s, dict) and s.get("name") != NEUTRAL_DARK_SCHEME["name"]]
+    schemes.append(NEUTRAL_DARK_SCHEME)
+    d["schemes"] = schemes
+    prof = d.setdefault("profiles", {})
+    if isinstance(prof, list):
+        prof = d["profiles"] = {"list": prof}
+    prof.setdefault("defaults", {})["colorScheme"] = NEUTRAL_DARK_SCHEME["name"]
+    jsonfile.write(p, d, indent=4)
+    return f"Color scheme '{NEUTRAL_DARK_SCHEME['name']}' applied to Windows Terminal"

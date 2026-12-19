@@ -447,3 +447,25 @@ def test_herdr_menu_entries_open_the_matching_dialog(tmp_path, monkeypatch):
             await pilot.pause(0.5)
             assert isinstance(app.screen, screen) and app.new_only
         run_app(tmp_path / var, monkeypatch, scenario)
+
+
+def test_a_session_can_be_split_into_the_tab_you_are_in_and_sent_back(monkeypatch):
+    from navigator import panes
+    ran = []
+    monkeypatch.setattr(panes.herdr, "run", lambda *a, **k: ran.append(a) or {})
+    monkeypatch.setenv("NAV_SELF_PANE", "w1:pNav")
+    monkeypatch.setenv("HERDR_ACTIVE_PANE_ID", "w1:p1")
+    snap = {"focused_pane_id": "w1:pNav", "panes": [
+        {"pane_id": "w1:p1", "tab_id": "w1:t1"}, {"pane_id": "w1:p2", "tab_id": "w1:t2"},
+        {"pane_id": "w1:pNav", "tab_id": "w1:t1", "label": "Navigator"}]}
+    assert panes.anchor(snap) == ("w1:t1", "w1:p1")                  # the pane you opened the Navigator from
+    assert "beside your pane" in panes.show_beside("w1:p2", snap)
+    assert ran == [("pane", "move", "w1:p2", "--tab", "w1:t1", "--target-pane", "w1:p1", "--split", "right",
+                    "--focus")]
+    try:
+        panes.show_beside("w1:p1", snap)                              # already in this tab
+        raise AssertionError("expected a refusal")
+    except RuntimeError as e:
+        assert "already" in str(e)
+    monkeypatch.delenv("NAV_SELF_PANE")
+    assert panes.anchor({"focused_pane_id": "w1:pNav", "panes": snap["panes"]}) is None   # the Navigator's own tab

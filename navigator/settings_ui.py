@@ -572,6 +572,12 @@ class SettingsPane(Horizontal):
             yield Field(str(settings.load().compact.get("instructions", "")), id="pr-compact",
                         tooltip="What the summary should keep. Used by ⇣ Compact and by prefix+shift+c in herdr; "
                                 "other CLIs get a plain /compact")
+        with Horizontal(classes="form-row"):
+            yield Static("Auto-compact", classes="lbl")
+            yield Field(str(settings.load().compact.get("auto_compact_tokens", 400000)), id="pr-autocompact",
+                        classes="num",
+                        tooltip="Sets AGY_CLI_AUTO_COMPACT_OVERRIDE for Antigravity/Gemini panes at launch (0 = off)")
+            yield Static("tokens for Gemini/Antigravity (0 = off)", classes="unit")
         yield Static("Hand-off text", classes="section-title")
         yield Static("What ⇢ Hand off sends to the other agent. {name} {cli} {project} {answer}", classes="hint")
         with Horizontal(classes="form-row"):
@@ -660,6 +666,8 @@ class SettingsPane(Horizontal):
         s = settings.load()
         yield Static("General", classes="section-title")
         yield Tick("Name new workspaces after their project automatically", s.auto_name, id="gn-autoname")
+        yield Tick("Open newly spawned sessions in an independent Space", s.open_in_new_space, id="gn-newspace")
+        yield Tick("Merge duplicate Spaces on the same folder", s.merge_duplicates, id="gn-mergedup")
         yield Tick("Hide sub-agent sessions in the lists", s.hide_subagents, id="gn-hidesub")
         from . import termfont
         size = termfont.get()
@@ -679,6 +687,16 @@ class SettingsPane(Horizontal):
         yield Tick("Open worktrees that have a running agent", s.open_active_worktrees, id="gn-wt")
         yield Tick("Mirror agents that run outside herdr (read-only)", s.mirror_outside, id="gn-mirror")
         yield Tick("Sort Spaces by running, needs you, recent", s.sort_spaces, id="gn-sortspaces")
+        yield Tick("Compact Spaces (project + tally only; per-session rows stay in Agents)",
+                   s.compact_spaces, id="gn-compactspaces")
+        with Horizontal(classes="form-row"):
+            yield Static("Agents panel order", classes="lbl")
+            yield Choice([
+                ("Stable (needs-you first, rest in tab order)", "stable"),
+                ("By provider (Claude, Gemini, Codex…)", "provider"),
+                ("Urgent (dynamic by state & activity)", "urgent"),
+            ], value=s.agent_sort if s.agent_sort in ("stable", "provider", "urgent") else "stable",
+               allow_blank=False, id="gn-agentsort")
         with Horizontal(classes="form-row"):
             yield Static("herdr sidebar width", classes="lbl")
             yield Btn("◂ narrower", id="sbw-minus")
@@ -692,17 +710,22 @@ class SettingsPane(Horizontal):
         val = lambda i: self.query_one(i, Checkbox).value
         s = settings.load()
         age = self._number("#gn-age", s.max_age_days, lo=1)
-        new = (val("#gn-wt"), val("#gn-mirror"), val("#gn-autoname"), val("#gn-hidesub"), age, val("#gn-sortspaces"))
+        sort_val = self.query_one("#gn-agentsort", Select).value
+        agent_sort = str(sort_val) if sort_val is not Select.NULL else s.agent_sort
+        new = (val("#gn-wt"), val("#gn-mirror"), val("#gn-autoname"), val("#gn-hidesub"), age,
+               val("#gn-sortspaces"), val("#gn-compactspaces"), val("#gn-newspace"), val("#gn-mergedup"), agent_sort)
         if new == (s.open_active_worktrees, s.mirror_outside, s.auto_name, s.hide_subagents, s.max_age_days,
-                   s.sort_spaces):
+                   s.sort_spaces, s.compact_spaces, s.open_in_new_space, s.merge_duplicates, s.agent_sort):
             return
         settings.save_values("sidebar", {"open_active_worktrees": new[0], "mirror_outside": new[1],
-                                         "sort_spaces": new[5]})
-        settings.save_values("workspaces", {"auto_name": new[2]})
+                                         "sort_spaces": new[5], "compact_spaces": new[6],
+                                         "agent_sort": agent_sort})
+        settings.save_values("workspaces", {"auto_name": new[2], "open_in_new_space": new[7],
+                                            "merge_duplicates": new[8]})
         settings.save_values("sessions", {"hide_subagents": new[3], "max_age_days": age})
-        if new[5] != s.sort_spaces:
+        if new[5] != s.sort_spaces or new[6] != s.compact_spaces or agent_sort != s.agent_sort:
             from . import sync
-            sync.spawn_background()  # herdr's Spaces follow (or keep their order from now on)
+            sync.spawn_background()  # herdr's Spaces/Agents follow at once
         self._saved("Settings")
         self.app.load_world()
 
@@ -714,6 +737,13 @@ class SettingsPane(Horizontal):
             self._saved("Compact instructions")
         if field.value != text:
             field.value = text  # show what was saved
+
+    def save_autocompact(self) -> None:
+        cur = int(settings.load().compact.get("auto_compact_tokens", 400000) or 0)
+        val = self._number("#pr-autocompact", cur, lo=0)
+        if val != cur:
+            settings.save_values("compact", {"auto_compact_tokens": val})
+            self._saved("Auto-compact")
 
     def save_handoff(self) -> None:
         field = self.query_one("#pr-handoff", Input)
@@ -742,6 +772,8 @@ class SettingsPane(Horizontal):
             self.save_handoff()
         elif wid == "pr-compact":
             self.save_compact()
+        elif wid == "pr-autocompact":
+            self.save_autocompact()
 
     def on_descendant_focus(self, ev) -> None:
         if isinstance(ev.widget, Input):
@@ -758,7 +790,21 @@ class SettingsPane(Horizontal):
 
     @on(Checkbox.Changed)
     def _checked(self, ev: Checkbox.Changed) -> None:
-        self._autosave(ev.checkbox.id or "")
+        wid = ev.checkbox.id or ""
+        if wid.startswith("sy-"):
+            self.save_herdr_settings()
+        else:
+            self._autosave(wid)
+
+    @on(Select.Changed)
+    def _selected(self, ev: Select.Changed) -> None:
+        if not ev.select.has_focus:
+            return
+        sid = ev.select.id or ""
+        if sid == "gn-agentsort":
+            self.save_general()
+        elif sid == "sy-theme":
+            self.save_herdr_settings()
 
     # ---- updates ------------------------------------------------------------------------------
     def _updates(self) -> ComposeResult:
@@ -827,7 +873,27 @@ class SettingsPane(Horizontal):
         self.app.call_from_thread(self.check_updates)
 
     # ---- system: herdr itself -----------------------------------------------------------------
+    @staticmethod
+    def _herdr_cfg() -> dict:
+        import tomllib
+        from . import setup
+        p = setup.herdr_config_path()
+        try:
+            return tomllib.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+        except (OSError, tomllib.TOMLDecodeError):
+            return {}
+
     def _system(self) -> ComposeResult:
+        from . import themes
+        cfg = self._herdr_cfg()
+        theme = themes.detect_theme(cfg)
+        theme_opts = [(spec["label"], k) for k, spec in themes.CUSTOM_THEMES.items()] + [
+            (t, t) for t in themes.BUILTIN_THEMES
+        ]
+        auto_sw = bool((cfg.get("theme") or {}).get("auto_switch", False))
+        ui_cfg = cfg.get("ui") or {}
+        borders = bool(ui_cfg.get("show_agent_labels_on_pane_borders", True))
+        sound = bool((ui_cfg.get("sound") or {}).get("enabled", False))
         yield Static("herdr", classes="section-title")
         yield Static("Checking…", id="sy-status")
         yield Static("", id="sy-note")
@@ -843,6 +909,68 @@ class SettingsPane(Horizontal):
         yield Static("Updating installs the new version next to the old one. The running herdr keeps going "
                      "until you restart it; a restart ends every running agent, and the layout and "
                      "their conversations come back.", classes="hint")
+        yield Static("herdr settings", classes="section-title")
+        with Horizontal(classes="form-row"):
+            yield Static("Theme", classes="lbl")
+            yield Choice(theme_opts, value=theme, allow_blank=False, id="sy-theme")
+        yield Tick("Follow host terminal light/dark appearance (auto_switch)", auto_sw, id="sy-autoswitch")
+        yield Tick("Show agent labels on pane borders", borders, id="sy-borders")
+        yield Tick("Enable sound notifications", sound, id="sy-sound")
+        with Horizontal(classes="bar"):
+            yield Btn("Open herdr config.toml", id="sy-file",
+                      tooltip="Edit herdr's config.toml directly in your editor")
+
+    def save_herdr_settings(self) -> None:
+        import tomlkit
+        from . import herdr, setup, themes
+        p = setup.herdr_config_path()
+        try:
+            doc = tomlkit.parse(p.read_text(encoding="utf-8")) if p.is_file() else tomlkit.document()
+        except Exception:
+            return
+        sel = self.query_one("#sy-theme", Select).value
+        theme_name = str(sel) if sel is not Select.NULL else "pure-black"
+        auto_sw = self.query_one("#sy-autoswitch", Checkbox).value
+        borders = self.query_one("#sy-borders", Checkbox).value
+        sound = self.query_one("#sy-sound", Checkbox).value
+
+        th = doc.get("theme")
+        if th is None:
+            th = tomlkit.table()
+            doc["theme"] = th
+        old_theme = themes.detect_theme(dict(doc))
+        if theme_name in themes.CUSTOM_THEMES:
+            spec = themes.CUSTOM_THEMES[theme_name]
+            th["name"] = spec["base"]
+            cust = tomlkit.table()
+            for k, v in spec["custom"].items():
+                cust[k] = v
+            th["custom"] = cust
+        else:
+            th["name"] = theme_name
+            th.pop("custom", None)
+        th["auto_switch"] = auto_sw
+
+        ui_t = doc.get("ui")
+        if ui_t is None:
+            ui_t = tomlkit.table()
+            doc["ui"] = ui_t
+        ui_t["show_agent_labels_on_pane_borders"] = borders
+        snd = ui_t.get("sound")
+        if snd is None:
+            snd = tomlkit.table()
+            ui_t["sound"] = snd
+        snd["enabled"] = sound
+
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(tomlkit.dumps(doc), encoding="utf-8")
+        if old_theme != theme_name:
+            try:
+                setup.main(["install"])
+            except Exception:
+                pass
+        herdr.run("server", "reload-config", check=False)
+        self._saved("herdr settings")
 
     @work(thread=True, exclusive=True, group="system")
     def check_system(self) -> None:
@@ -994,6 +1122,9 @@ class SettingsPane(Horizontal):
             self.confirm_system(bid[3:], ev.button)
         elif bid == "gn-file":
             open_file(settings.settings_path())
+        elif bid == "sy-file":
+            from . import setup
+            open_file(setup.herdr_config_path())
         elif bid in ("sbw-minus", "sbw-plus"):
             self.app.action_sidebar_width("-6" if bid == "sbw-minus" else "+6")
         elif bid in ("gn-font-minus", "gn-font-plus"):

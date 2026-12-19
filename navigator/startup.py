@@ -21,6 +21,7 @@ from .sessions import Session
 
 EFFORTS = ["", "low", "medium", "high", "xhigh", "max"]
 PERMISSION_MODES = ["", "default", "acceptEdits", "auto", "plan", "dontAsk", "bypassPermissions"]
+AGY_MODES = ["", "auto", "accept-edits", "plan", "bypassPermissions"]
 
 
 def _path():
@@ -216,7 +217,7 @@ def _q(text: str) -> str:
 
 
 def _options(cli: str, name: str, prefs: dict) -> str:
-    """Name, Remote Control and launch options as flags (Claude), plus extra args (any CLI)."""
+    """Name, Remote Control and launch options as flags (Claude / Antigravity), plus extra args (any CLI)."""
     out = ""
     if cli == "claude":
         r = settings.load().restore
@@ -231,15 +232,140 @@ def _options(cli: str, name: str, prefs: dict) -> str:
             out += f" --effort {prefs['effort']}"
         if prefs.get("permission_mode") in PERMISSION_MODES[1:]:
             out += f" --permission-mode {prefs['permission_mode']}"
+    elif cli == "agy":
+        r = settings.load().restore
+        if prefs.get("model"):
+            out += f" --model {_q(prefs['model'])}"
+        if prefs.get("effort") in EFFORTS[1:]:
+            out += f" --effort {prefs['effort']}"
+        mode = prefs.get("permission_mode", "")
+        if mode == "bypassPermissions":
+            out += " --dangerously-skip-permissions"
+        elif mode in ("auto", "accept-edits", "plan"):
+            out += f" --mode {mode}"
+        if prefs.get("remote_control", r.get("agy_remote_control", False)) and "--no-server" in str(prefs.get("args", "")):
+            out += " --remote-control"
+        if prefs.get("sandbox"):
+            out += " --sandbox"
     if prefs.get("args"):
         out += " " + str(prefs["args"]).strip()
     return out
 
 
+def resolve_cli_exe(exe: str) -> str:
+    """Find `exe` on PATH, or at its known per-user install location (e.g. agy installed after
+    herdr started, before herdr's process PATH was refreshed)."""
+    import os
+    import shutil
+    if shutil.which(exe):
+        return exe
+    if os.name == "nt" and exe.lower() in ("agy", "agy.exe"):
+        cand = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
+        if cand.is_file():
+            return str(cand)
+    return ""
+
+
+def ensure_agy_shared_server() -> bool:
+    """Ensure the single machine-wide `agy` shared server + Remote Control daemon is running
+    so all `agy --server` panes share one Web App instance instead of spawning duplicates."""
+    import os
+    import subprocess
+    import time
+    exe = resolve_cli_exe("agy")
+    if not exe:
+        return False
+    nw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    def _is_running() -> bool:
+        try:
+            st = subprocess.run([exe, "server", "status"], capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=5, creationflags=nw)
+            return "Status: running" in (st.stdout or "")
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+    if _is_running():
+        return True
+
+    if os.name == "nt":
+        # Keep the logon Run key registered so the single shared daemon starts automatically after reboot.
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                                0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "AntigravityCliDaemon", 0, winreg.REG_SZ,
+                                  f"{exe} remote-control serve")
+        except OSError:
+            pass
+        # Launch `agy remote-control serve` with a hidden console (spawn.BACKGROUND) and
+        # breakaway from any Job Object so it stays alive after the launcher/hook exits.
+        from . import spawn as _spawn
+        started = False
+        for flags in (_spawn.BACKGROUND | _spawn.BREAKAWAY, _spawn.BACKGROUND):
+            try:
+                subprocess.Popen([exe, "remote-control", "serve"],
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, close_fds=True,
+                                 creationflags=flags)
+                started = True
+                break
+            except OSError:
+                continue
+        if not started:
+            return False
+    else:
+        try:
+            subprocess.Popen([exe, "remote-control", "serve"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            return False
+
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        time.sleep(0.3)
+        if _is_running():
+            return True
+    return False
+
+
+def agy_server_summary() -> tuple[bool, str]:
+    """Return (running, short_status_text) for the single shared agy server + Remote Control daemon."""
+    import subprocess
+    exe = resolve_cli_exe("agy")
+    if not exe:
+        return False, "agy binary not found"
+    nw = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        st = subprocess.run([exe, "server", "status"], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=3, creationflags=nw)
+        out = st.stdout or ""
+        if "Status: running" in out:
+            mode = "Remote Control" if "Mode: remote-control" in out else "local server"
+            return True, f"● shared agy server running ({mode} — all sessions share one Web App)"
+        return False, "○ shared agy server offline (auto-starts on launch)"
+    except (OSError, subprocess.SubprocessError):
+        return False, "○ shared agy server status unavailable"
+
+
+def _resolve_tpl(cli: str, tpl: str) -> str:
+    """If `cli` is agy and `agy` isn't on the running process's PATH yet, substitute its full exe path."""
+    if cli == "agy" and tpl:
+        import shutil
+        head, _, rest = tpl.partition(" ")
+        if head.lower() in ("agy", "agy.exe") and not shutil.which(head):
+            resolved = resolve_cli_exe(head)
+            if resolved:
+                return f'& "{resolved}"' + (f" {rest}" if rest else "")
+    return tpl
+
+
 def launch_command(cli: str, sid: str, name: str = "", prefs: dict | None = None) -> str:
     """Resume command for one session, with its name and launch options."""
     # templates may use {name} too, so any CLI with a name flag can be taught it in settings
-    tpl = settings.load().launch.get(f"{cli}_resume", "")
+    tpl = _resolve_tpl(cli, settings.load().launch.get(f"{cli}_resume", ""))
     if not tpl:
         return ""
     return tpl.replace("{id}", sid).replace("{name}", _q(name or sid[:8])) + _options(cli, name, prefs or {})
@@ -247,7 +373,7 @@ def launch_command(cli: str, sid: str, name: str = "", prefs: dict | None = None
 
 def new_command(cli: str, name: str = "", prefs: dict | None = None) -> str:
     """Command that starts a new session of `cli`, named, with launch options."""
-    tpl = settings.load().launch.get(f"{cli}_new", cli)
+    tpl = _resolve_tpl(cli, settings.load().launch.get(f"{cli}_new", cli))
     return tpl.replace("{name}", _q(name or cli)) + _options(cli, name, prefs or {})
 
 

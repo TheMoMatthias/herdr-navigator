@@ -388,6 +388,21 @@ class LaunchOptions(ModalScreen):
                                  value=p.get("permission_mode") or Select.NULL, prompt="default", id="lo-perm")
                 yield Tick("Remote Control (use it from your phone)", bool(p.get("remote_control", rc_default)),
                            id="lo-rc")
+            elif self.cli == "agy":
+                with Horizontal(classes="form-row"):
+                    yield Static("Model", classes="lbl")
+                    yield Field(p.get("model", ""), placeholder="default (e.g. gemini-4-hydrogen-medium, gemini-4-neon-high)", id="lo-model")
+                with Horizontal(classes="form-row"):
+                    yield Static("Effort", classes="lbl")
+                    yield Choice([(e, e) for e in startup.EFFORTS[1:]], value=p.get("effort") or Select.NULL,
+                                 prompt="default", id="lo-effort")
+                with Horizontal(classes="form-row"):
+                    yield Static("Execution mode", classes="lbl")
+                    yield Choice([(m, m) for m in startup.AGY_MODES[1:]],
+                                 value=p.get("permission_mode") or Select.NULL, prompt="default", id="lo-perm")
+                _, srv_msg = startup.agy_server_summary()
+                yield Static(srv_msg, classes="hint")
+                yield Tick("Terminal Sandbox (--sandbox)", bool(p.get("sandbox", False)), id="lo-sandbox")
             with Horizontal(classes="form-row"):
                 yield Static("Extra arguments", classes="lbl")
                 yield Field(p.get("args", ""), placeholder="appended to the resume command", id="lo-args")
@@ -411,6 +426,13 @@ class LaunchOptions(ModalScreen):
                            effort="" if eff is Select.NULL else eff,
                            permission_mode="" if perm is Select.NULL else perm,
                            remote_control=self.query_one("#lo-rc", Checkbox).value)
+            elif self.cli == "agy":
+                eff = self.query_one("#lo-effort", Select).value
+                perm = self.query_one("#lo-perm", Select).value
+                out.update(model=self.query_one("#lo-model", Input).value.strip(),
+                           effort="" if eff is Select.NULL else eff,
+                           permission_mode="" if perm is Select.NULL else perm,
+                           sandbox=self.query_one("#lo-sandbox", Checkbox).value)
             self.dismiss(out)
 
 
@@ -725,12 +747,13 @@ class StartupPane(Vertical):
         self.refresh_rows()
 
     def sync_cli_filter(self, world) -> None:
-        clis = sorted({s.cli for s in world.sessions})
+        from .app import CLI_LABEL, cli_rank
+        clis = sorted({s.cli for s in world.sessions}, key=cli_rank)
         sel = self.query_one("#st-cli", Select)
         if clis != getattr(self, "_clis", None):
             self._clis = clis
             keep = sel.value
-            sel.set_options([(c, c) for c in clis])
+            sel.set_options([(CLI_LABEL.get(c, c), c) for c in clis])
             if keep in clis:
                 sel.value = keep
         sel.display = len(clis) > 1
@@ -983,7 +1006,7 @@ class NewSession(ModalScreen):
     #ns { width: 76; max-width: 96%; height: auto; max-height: 96%; border: round $primary; background: $panel;
           padding: 1 2; }
     #ns > Static { margin: 0 0 1 0; }
-    #ns-claude { height: auto; }
+    #ns-claude, #ns-agy { height: auto; }
     #ns-wt-row Checkbox { width: 18; margin: 0; }
     """
     BINDINGS = [("escape", "dismiss(None)", "Cancel")]
@@ -1000,7 +1023,8 @@ class NewSession(ModalScreen):
             yield Static(Text.assemble(("New session  ", "bold"), (self.project_label[:40], "bold")))
             with Horizontal(classes="form-row"):
                 yield Static("CLI", classes="lbl")
-                yield Choice([(c, c) for c in self.clis], value=self.clis[0], allow_blank=False, id="ns-cli")
+                from .app import CLI_LABEL
+                yield Choice([(CLI_LABEL.get(c, c), c) for c in self.clis], value=self.clis[0], allow_blank=False, id="ns-cli")
             with Horizontal(classes="form-row"):
                 yield Static("Name", classes="lbl")
                 yield Field(placeholder="optional: shown in herdr, the lists and Remote Control", id="ns-name")
@@ -1024,6 +1048,19 @@ class NewSession(ModalScreen):
                     yield Static("Permission mode", classes="lbl")
                     yield Choice([(m, m) for m in startup.PERMISSION_MODES[1:]], prompt="default", id="ns-perm")
                 yield Tick("Remote Control (use it from your phone)", rc_default, id="ns-rc")
+            with Vertical(id="ns-agy"):
+                with Horizontal(classes="form-row"):
+                    yield Static("Model", classes="lbl")
+                    yield Field(placeholder="default (e.g. gemini-4-hydrogen-medium, gemini-4-neon-high, gemini-4-carbon-high)", id="ns-agy-model")
+                with Horizontal(classes="form-row"):
+                    yield Static("Effort", classes="lbl")
+                    yield Choice([(e, e) for e in startup.EFFORTS[1:]], prompt="default", id="ns-agy-effort")
+                with Horizontal(classes="form-row"):
+                    yield Static("Execution mode", classes="lbl")
+                    yield Choice([(m, m) for m in startup.AGY_MODES[1:]], prompt="default", id="ns-agy-perm")
+                _, srv_msg = startup.agy_server_summary()
+                yield Static(srv_msg, classes="hint")
+                yield Tick("Terminal Sandbox (--sandbox)", False, id="ns-agy-sandbox")
             with Horizontal(classes="form-row"):
                 yield Static("Extra arguments", classes="lbl")
                 yield Field(placeholder="appended to the command", id="ns-args")
@@ -1037,7 +1074,9 @@ class NewSession(ModalScreen):
 
     @on(Select.Changed, "#ns-cli")
     def _sync(self) -> None:
-        self.query_one("#ns-claude").display = self.query_one("#ns-cli", Select).value == "claude"
+        cli = self.query_one("#ns-cli", Select).value
+        self.query_one("#ns-claude").display = cli == "claude"
+        self.query_one("#ns-agy").display = cli == "agy"
 
     @on(Checkbox.Changed, "#ns-inwt")
     def _inwt(self, ev: Checkbox.Changed) -> None:
@@ -1072,6 +1111,13 @@ class NewSession(ModalScreen):
                          effort="" if eff is Select.NULL else eff,
                          permission_mode="" if perm is Select.NULL else perm,
                          remote_control=self.query_one("#ns-rc", Checkbox).value)
+        elif cli == "agy":
+            eff = self.query_one("#ns-agy-effort", Select).value
+            perm = self.query_one("#ns-agy-perm", Select).value
+            prefs.update(model=self.query_one("#ns-agy-model", Input).value.strip(),
+                         effort="" if eff is Select.NULL else eff,
+                         permission_mode="" if perm is Select.NULL else perm,
+                         sandbox=self.query_one("#ns-agy-sandbox", Checkbox).value)
         in_wt = bool(self.worktree) and self.query_one("#ns-inwt", Checkbox).value
         self.dismiss({"cli": cli, "name": name, "folder": self.query_one("#ns-folder", Input).value.strip(),
                       "branch": branch, "prefs": prefs, "in_wt": in_wt})

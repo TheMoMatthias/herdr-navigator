@@ -38,9 +38,11 @@ patterns = [
 [workspaces]
 # Rename auto-named herdr workspaces to their project name (never touches names you set).
 auto_name = true
-# A second plain Space on a folder that already has one (herdr's sidebar "new") joins that
-# Space as a tab, so a repo's sessions stay together. Linked worktrees are never touched.
-merge_duplicates = true
+# A second plain Space on a folder that already has one joins that Space as a tab when true.
+# False keeps newly opened Spaces independent.
+merge_duplicates = false
+# Start newly spawned sessions in their own independent Space instead of a tab in an existing Space.
+open_in_new_space = true
 
 [updates]
 # Install new versions of the Navigator by itself: checked at start and then every few hours.
@@ -60,10 +62,18 @@ mirror_outside = true
 # Keep herdr's Spaces sorted like the Agents panel: who needs you first, then what runs, then
 # the most recently active. A repo moves together with its worktree Spaces. Off = your own order.
 sort_spaces = true
+# Compact Spaces: show only the project name + tally in herdr's Spaces panel (leaving per-session
+# details to the Agents panel).
+compact_spaces = false
 # An idle session with nothing new in its transcript for this long shows as ◌ inactive (sorted
 # below idle), so a pause of a few minutes and a session nobody touched for hours look different.
 # 0 = off.
 inactive_after_minutes = 60
+# Order of sessions in herdr's Agents panel:
+# "stable" = needs-you on top, rest in fixed tab/name order (never jumps on turn end)
+# "provider" = needs-you on top, then grouped by CLI/provider (Claude, Gemini, Codex, ...)
+# "urgent" = dynamic sort by current state and most recent activity
+agent_sort = "urgent"
 
 [launch]
 # Commands used by "new agent" and "resume". {id} is the session id.
@@ -94,8 +104,8 @@ cline_resume = "cline --id {id}"
 cursor_new = "cursor-agent"
 cursor_resume = "cursor-agent --resume {id}"
 # the rest of herdr's agents, with herdr's own resume commands (herdr docs: session state)
-agy_new = "agy"
-agy_resume = "agy --conversation {id}"
+agy_new = "agy --server"
+agy_resume = "agy --server --conversation {id}"
 omp_new = "omp"
 omp_resume = "omp --resume={id}"
 grok_new = "grok"
@@ -127,9 +137,10 @@ max_sessions = 30
 # Seconds between two launches, and the wait after logon before restoring.
 gap_seconds = 1.5
 logon_delay_seconds = 20
-# Claude only: name the restored session after its title (claude -n) and attach Remote Control.
+# Claude / Antigravity logon restore defaults
 claude_name = true
 claude_remote_control = false
+agy_remote_control = false
 # Command that opens herdr in a terminal at logon ("" = Windows Terminal / the system terminal).
 terminal = ""
 
@@ -143,6 +154,12 @@ warn_at = 200000
 full_at = 700000
 "claude-opus-5" = 1000000
 "claude-sonnet-5" = 1000000
+"gemini-4-neon" = 1048576
+"gemini-4-hydrogen" = 1048576
+"gemini-4-carbon" = 1048576
+"gemini-3" = 1048576
+"gemini-2.5" = 1048576
+"gemini" = 1048576
 
 [prompts]
 # One-click prompts (Agents › ☰ Prompts), sent to the selected agent or every ticked one.
@@ -156,6 +173,8 @@ full_at = 700000
 # What ⇣ Compact (and prefix+shift+c in herdr) adds after /compact for Claude Code: what the
 # summary must keep. Other CLIs get a plain /compact. Empty = a plain /compact everywhere.
 instructions = "Save the current working state: all progress, findings and insights gained, what we are working on and still need to evaluate, the tasks and objectives done and still to do next, and the rulings and workflows established."
+# Auto-compact Antigravity (agy) / Gemini CLI sessions when context reaches this many tokens (0 = off).
+auto_compact_tokens = 400000
 
 [tidy]
 # Close sessions that sat idle for a long time. The conversation is kept: resume it from the
@@ -226,6 +245,13 @@ logout = ""
 status = ""
 watch = "~/.gemini/oauth_creds.json"
 files = ["~/.gemini/oauth_creds.json", "~/.gemini/google_accounts.json"]
+
+[login.agy]
+login = "agy login"
+logout = "agy logout"
+status = "agy remote-control status"
+watch = "~/.gemini/antigravity-cli/antigravity-oauth-token"
+files = ["~/.gemini/antigravity-cli/antigravity-oauth-token"]
 """
 
 
@@ -236,14 +262,17 @@ class Settings:
     hide_subagents: bool = True
     hidden_patterns: list[str] = field(default_factory=list)
     auto_name: bool = True
-    merge_duplicates: bool = True
+    merge_duplicates: bool = False
+    open_in_new_space: bool = True
     auto_update: bool = True
     update_check_hours: float = 6.0
     update_repo: str = "TheMoMatthias/herdr-navigator"
     open_active_worktrees: bool = True
     mirror_outside: bool = True
     sort_spaces: bool = True
+    compact_spaces: bool = False
     inactive_after_minutes: int = 60
+    agent_sort: str = "urgent"
     launch: dict[str, str] = field(default_factory=dict)
     restore: dict = field(default_factory=dict)
     context: dict = field(default_factory=dict)
@@ -383,14 +412,17 @@ def _load(_key: str, _mtime_ns: int) -> Settings:
         hide_subagents=bool(sess["hide_subagents"]),
         hidden_patterns=list(raw.get("hide", defaults["hide"]).get("patterns", [])),
         auto_name=bool(raw.get("workspaces", {}).get("auto_name", True)),
-        merge_duplicates=bool(raw.get("workspaces", {}).get("merge_duplicates", True)),
+        merge_duplicates=bool(raw.get("workspaces", {}).get("merge_duplicates", False)),
+        open_in_new_space=bool(raw.get("workspaces", {}).get("open_in_new_space", True)),
         auto_update=bool(raw.get("updates", {}).get("auto", True)),
         update_check_hours=max(0.25, float(raw.get("updates", {}).get("check_hours", 6) or 6)),
         update_repo=str(raw.get("updates", {}).get("repo", defaults["updates"]["repo"]) or "").strip(),
         open_active_worktrees=bool(raw.get("sidebar", {}).get("open_active_worktrees", True)),
         mirror_outside=bool(raw.get("sidebar", {}).get("mirror_outside", True)),
         sort_spaces=bool(raw.get("sidebar", {}).get("sort_spaces", True)),
+        compact_spaces=bool(raw.get("sidebar", {}).get("compact_spaces", False)),
         inactive_after_minutes=int(raw.get("sidebar", {}).get("inactive_after_minutes", 60) or 0),
+        agent_sort=str(raw.get("sidebar", {}).get("agent_sort", "urgent") or "urgent").strip().lower(),
         launch=launch,
         restore={**defaults["restore"], **raw.get("restore", {})},
         context={**defaults["context"], **raw.get("context", {})},

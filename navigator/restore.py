@@ -64,6 +64,7 @@ def running_ids(snap: dict | None = None) -> set[str]:
 def live_ids(snap: dict | None = None) -> set[str]:
     """Session ids with a live agent: herdr panes (their reported session) and other terminals."""
     ids: set[str] = set()
+    need_sessions = False
     try:
         snap = snap if snap is not None else herdr.snapshot()
         for p in snap.get("panes", []):
@@ -72,10 +73,14 @@ def live_ids(snap: dict | None = None) -> set[str]:
             # only a pane with a live agent counts as running
             if ref.get("value") and p.get("agent"):
                 ids.add(str(ref["value"]))
+            elif p.get("agent") in ("agy", "gemini"):
+                # herdr does not populate agent_session natively for agy/gemini panes;
+                # resolve them via sessions + pane hints so guarantee()/todo() see them live.
+                need_sessions = True
     except Exception:
         pass
     try:
-        for a in model.build(with_sessions=False).agents:
+        for a in model.build(with_sessions=need_sessions).agents:
             if a.session_id:
                 ids.add(a.session_id)
     except Exception:
@@ -247,6 +252,8 @@ def resume_panes() -> str:
             return "no panes to resume"
         gate = claude_needs_refresh() and any(e["cli"] == "claude" for _, e in todo_)
         todo_.sort(key=lambda x: x[1]["cli"] != "claude")  # with an expired token, one Claude first
+        if any(e["cli"] == "agy" for _, e in todo_):
+            startup.ensure_agy_shared_server()
         gap = float(settings.load().restore.get("gap_seconds", 1.5))
         done, held, claude_started, claude_ok = 0, 0, False, True
         for pane, e in todo_:
@@ -262,7 +269,7 @@ def resume_panes() -> str:
             if not cmd:
                 log(f"pane resume skipped {e.get('name') or e['sid'][:8]}: no {e['cli']}_resume in [launch]")
                 continue
-            herdr.pane_run(pane, cmd)
+            herdr.pane_run(pane, launch._with_env(e["cli"], cmd, title=e.get("name", "")))
             m[pane]["resumed_at"] = time.time()
             save_panes(m)
             log(f"resumed {e['cli']} {e['sid']} '{e.get('name', '')[:50]}' in its pane {pane}")
@@ -401,7 +408,8 @@ def open_rows(rows: list[startup.Row]) -> dict:
                 held.append(s.title)
                 continue
             claude_started = True
-        cmd = startup.launch_command(s.cli, s.id, s.title if s.named else "", r.prefs)
+        cmd = launch._with_env(s.cli, startup.launch_command(s.cli, s.id, s.title if s.named else "", r.prefs),
+                               title=s.title if s.named else "")
         try:
             pane = own.get(s.id, "")
             if pane:  # its old pane is still there, empty: run it there instead of beside it
@@ -572,7 +580,7 @@ def relaunch_in_place(pane_id: str, cli: str, sid: str, name: str = "") -> str:
         log(f"{pane_id}: terminal left in the CLI's key mode, resuming in a fresh pane {new}")
         pane_id = new
     time.sleep(0.6)  # let the shell print its prompt
-    herdr.pane_run(pane_id, cmd)
+    herdr.pane_run(pane_id, launch._with_env(cli, cmd))
     log(f"relaunched {cli} {sid} in {pane_id}")
     if not _agent_up(pane_id, timeout=30):
         return f"⚠ {label}: started in {pane_id}, not running yet (check the pane)"

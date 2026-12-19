@@ -16,10 +16,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import settings
+from . import sessions, settings
 
 DAYS = 7
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 
 @dataclass
@@ -95,6 +95,39 @@ def _codex_files(cutoff: float) -> list[tuple[Path, str]]:
     return out
 
 
+def _agy_files(cutoff: float) -> list[tuple[Path, str]]:
+    out = []
+    seen: set[str] = set()
+    for root in sessions._agy_roots():
+        brain = root / "brain"
+        if not brain.is_dir():
+            continue
+        for f in brain.glob("*/.system_generated/logs/transcript.jsonl"):
+            try:
+                if f.stat().st_mtime >= cutoff:
+                    sid = f.parents[2].name
+                    if sid not in seen:
+                        seen.add(sid)
+                        out.append((f, sid))
+            except OSError:
+                continue
+    return out
+
+
+def _gemini_files(cutoff: float) -> list[tuple[Path, str]]:
+    root = sessions._gemini_root() / "tmp"
+    out = []
+    if not root.is_dir():
+        return out
+    for f in root.glob("*/chats/*.jsonl"):
+        try:
+            if f.stat().st_mtime >= cutoff:
+                out.append((f, f.stem))
+        except OSError:
+            continue
+    return out
+
+
 def _scan(cli: str, path: Path, start: int, seen_ids: set[str], days: dict[str, list[int]], last: list[int]) -> int:
     """Add the usage found after byte `start` to `days`; return the new offset (end of the
     last complete line). `last` is the Codex running total [input, cached, output], updated in place."""
@@ -105,7 +138,7 @@ def _scan(cli: str, path: Path, start: int, seen_ids: set[str], days: dict[str, 
     if end < 0:
         return start
     for raw in data[: end + 1].splitlines():
-        if b'"usage"' not in raw and b"token_count" not in raw:
+        if b'"usage"' not in raw and b"token_count" not in raw and b"PLANNER_RESPONSE" not in raw and b'"tokens"' not in raw:
             continue
         try:
             rec = json.loads(raw)
@@ -124,6 +157,30 @@ def _scan(cli: str, path: Path, start: int, seen_ids: set[str], days: dict[str, 
             cached = int(u.get("cache_read_input_tokens", 0))
             out = int(u.get("output_tokens", 0))
             day = _day(rec.get("timestamp", ""))
+        elif cli == "agy":
+            if rec.get("type") != "PLANNER_RESPONSE":
+                continue
+            mid = f"{rec.get('step_index', '')}:{rec.get('created_at', '')}"
+            if mid in seen_ids:
+                continue
+            seen_ids.add(mid)
+            fresh = int(rec.get("input_tokens", 0) or 0)
+            cached = int(rec.get("cache_read_tokens", 0) or 0)
+            out = int(rec.get("output_tokens", 0) or 0)
+            day = _day(rec.get("created_at") or rec.get("timestamp") or "")
+        elif cli == "gemini":
+            tok = rec.get("tokens")
+            if rec.get("type") != "gemini" or not isinstance(tok, dict):
+                continue
+            mid = str(rec.get("id") or rec.get("timestamp") or "")
+            if mid and mid in seen_ids:
+                continue
+            if mid:
+                seen_ids.add(mid)
+            cached = int(tok.get("cached", 0) or 0)
+            fresh = max(0, int(tok.get("input", 0) or 0) - cached)
+            out = int(tok.get("output", 0) or 0)
+            day = _day(rec.get("timestamp") or rec.get("created_at") or "")
         else:
             p = rec.get("payload") or {}
             if p.get("type") != "token_count":
@@ -162,7 +219,7 @@ def collect(now: float | None = None) -> dict[tuple[str, str], SessionUsage]:
     files = cache.get("files", {})
     fresh_files = {}
     result: dict[tuple[str, str], SessionUsage] = {}
-    for cli, lister in (("claude", _claude_files), ("codex", _codex_files)):
+    for cli, lister in (("claude", _claude_files), ("codex", _codex_files), ("agy", _agy_files), ("gemini", _gemini_files)):
         for path, sid in lister(cutoff):
             k = str(path)
             try:
