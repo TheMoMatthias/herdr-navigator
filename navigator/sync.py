@@ -246,7 +246,7 @@ def space_summary(agents: list) -> str:
     other = sum(v for k, v in provs.items() if k not in ("G", "C"))
     if other:
         prov_str = (prov_str + f" {other}+").strip()
-    high_ctx = any(getattr(getattr(a, "context", None), "level", "") == "high" for a in agents)
+    high_ctx = any(getattr(getattr(a, "context", None), "level", "") == "full" for a in agents)
     segs = [s for s in (" ".join(parts), prov_str, "ctx!" if high_ctx else "") if s]
     return " · ".join(segs)
 
