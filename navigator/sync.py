@@ -229,6 +229,34 @@ def sidebar_name(a) -> str:
     return name
 
 
+def space_summary(agents: list) -> str:
+    """Rich compact Space summary: urgent/active counts + provider split (e.g. '◐1 ✓7 · 2G 8C')."""
+    if not agents:
+        return ""
+    counts = Counter(a.status for a in agents)
+    parts = []
+    if n := counts["blocked"] + counts["reply"]:
+        parts.append(f"!{n}")
+    if n := counts["working"]:
+        parts.append(f"◐{n}")
+    if n := counts["done"]:
+        parts.append(f"✓{n}")
+    provs = Counter("G" if a.cli in ("agy", "gemini") else ("C" if a.cli == "claude" else a.cli[:1].upper()) for a in agents)
+    prov_str = " ".join(f"{provs[k]}{k}" for k in ("G", "C") if provs.get(k))
+    other = sum(v for k, v in provs.items() if k not in ("G", "C"))
+    if other:
+        prov_str = (prov_str + f" {other}+").strip()
+    if parts and prov_str:
+        return " ".join(parts) + " · " + prov_str
+    return " ".join(parts) or prov_str
+
+
+def space_work(agents: list) -> str:
+    """Total background jobs + sub-agents across a Space (↳N)."""
+    n = sum(work_count(a) for a in agents)
+    return f"↳{n}" if n else ""
+
+
 def session_rows(label: str, agents: list, folded: bool = False) -> list[tuple[str, str]]:
     """(line, ↳ mark) per session: the indented lines a Space shows under itself: one per session, urgent first. A worktree
     Space already named after its only session shows none (it would just repeat the name). A
@@ -327,7 +355,8 @@ def agent_tree(agents: list, folded: dict | None = None) -> list[tuple]:
         name, w = sidebar_name(a)[:cap], work_mark(a)
         pad_name = " " * (width - len(name))
         if wide:
-            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + "  " + w + " " * (wide - len(w)) + (PAD if not w else "")
+            pad_w = (" " * (wide - len(w) - 1) + PAD) if not w else (" " * (wide - len(w)))
+            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + "  " + w + pad_w
         else:
             line = PAD * 2 + f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + PAD
         # herdr indents an entry's 2nd and later rows by two columns: whichever row comes first in
@@ -466,7 +495,9 @@ def sync(force: bool = False) -> None:
         outside = [a for a in mine if not a.in_herdr and not a.mirror_pane]
         rows = session_rows(w.label, here + outside, folded.get(p.root, False))
         lines = [r[0] for r in rows]
-        _report("workspace", w.id, "agents", side_counts(here), old, sent, seq)
+        _report("workspace", w.id, "agents",
+                space_summary(here + outside) if cfg.compact_spaces else side_counts(here),
+                old, sent, seq)
         if w.linked_worktree and p.root in primaries:
             whole = []
         elif w.linked_worktree:
@@ -474,13 +505,15 @@ def sync(force: bool = False) -> None:
         else:  # the whole project: every Space of it, and its sessions in other windows
             whole = [a for a in world.agents if a.project.root == p.root]
         _report("workspace", w.id, "pulse", "", old, sent, seq)  # no dot: herdr's state_icon says it
-        _report("workspace", w.id, "work", "" if rows else " ".join(filter(None, map(work_mark, here))),
+        _report("workspace", w.id, "work",
+                space_work(here + outside) if cfg.compact_spaces else ("" if rows else " ".join(filter(None, map(work_mark, here)))),
                 old, sent, seq)
         for gone in ("ctx", "git"):  # "" clears what an earlier build sent
             _report("workspace", w.id, gone, "", old, sent, seq)
         for i in range(SESSION_ROWS):
             _report("workspace", w.id, f"c{i + 1}", "", old, sent, seq)
-            _report("workspace", w.id, f"b{i + 1}", rows[i][1] if i < len(rows) else "", old, sent, seq)
+            _report("workspace", w.id, f"b{i + 1}",
+                    "" if cfg.compact_spaces else (rows[i][1] if i < len(rows) else ""), old, sent, seq)
         _report("workspace", w.id, "outside", "", old, sent, seq)  # now part of the session rows
         for i in range(SESSION_ROWS):
             _report("workspace", w.id, f"s{i + 1}",
