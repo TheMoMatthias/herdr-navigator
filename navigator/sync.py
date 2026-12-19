@@ -230,7 +230,7 @@ def sidebar_name(a) -> str:
 
 
 def space_summary(agents: list) -> str:
-    """Rich compact Space summary: urgent/active counts + provider split (e.g. '◐1 ✓7 · 2G 8C')."""
+    """Rich compact Space summary: urgent/active counts + provider split + peak context warning."""
     if not agents:
         return ""
     counts = Counter(a.status for a in agents)
@@ -246,9 +246,22 @@ def space_summary(agents: list) -> str:
     other = sum(v for k, v in provs.items() if k not in ("G", "C"))
     if other:
         prov_str = (prov_str + f" {other}+").strip()
-    if parts and prov_str:
-        return " ".join(parts) + " · " + prov_str
-    return " ".join(parts) or prov_str
+    high_ctx = any(getattr(getattr(a, "context", None), "level", "") == "high" for a in agents)
+    segs = [s for s in (" ".join(parts), prov_str, "ctx!" if high_ctx else "") if s]
+    return " · ".join(segs)
+
+
+def space_alerts(agents: list) -> list[str]:
+    """Alert-only sub-lines for compact_spaces: shown ONLY when an agent is blocked or asking a question."""
+    waiting = [a for a in agents if a.question or a.status in ("blocked", "reply")]
+    if not waiting:
+        return []
+    out = []
+    for i, a in enumerate(waiting[:2]):
+        prefix = "└─ " if i == min(len(waiting), 2) - 1 else "├─ "
+        q = a.question.text[:24] if a.question and a.question.text else "waiting"
+        out.append(f"{prefix}! {sidebar_name(a)[:22]}: {q}")
+    return out
 
 
 def space_work(agents: list) -> str:
@@ -515,9 +528,10 @@ def sync(force: bool = False) -> None:
             _report("workspace", w.id, f"b{i + 1}",
                     "" if cfg.compact_spaces else (rows[i][1] if i < len(rows) else ""), old, sent, seq)
         _report("workspace", w.id, "outside", "", old, sent, seq)  # now part of the session rows
+        compact_lines = space_alerts(here + outside) if cfg.compact_spaces else lines
         for i in range(SESSION_ROWS):
             _report("workspace", w.id, f"s{i + 1}",
-                    "" if cfg.compact_spaces else (lines[i] if i < len(lines) else ""), old, sent, seq)
+                    compact_lines[i] if i < len(compact_lines) else "", old, sent, seq)
         # a worktree workspace is named after the session(s) working in it, as your CLI shows them
         if w.linked_worktree and cfg.auto_name:
             names = sorted({a.display for a in mine if a.display})
