@@ -35,18 +35,25 @@ ENTRIES = [
 ]
 
 
-def pane_info() -> tuple[str, str, str]:
-    """(pane id, its workspace, its agent's name or '') for the tiled pane under the popup."""
+def pane_info() -> tuple[str, str, str, str]:
+    """(pane id, its workspace, its agent's name or '', live context summary) for the tiled pane under the popup."""
     pane = os.environ.get("HERDR_ACTIVE_PANE_ID") or os.environ.get("HERDR_PANE_ID") or ""
     try:
         snap = herdr.snapshot()
     except herdr.HerdrError:
-        return pane, os.environ.get("HERDR_WORKSPACE_ID", ""), ""
+        return pane, os.environ.get("HERDR_WORKSPACE_ID", ""), "", ""
     pane = pane or snap.get("focused_pane_id", "")
     ws = next((p.get("workspace_id", "") for p in snap.get("panes", []) if p.get("pane_id") == pane),
               os.environ.get("HERDR_WORKSPACE_ID", ""))
     agent = next((a for a in snap.get("agents", []) if a.get("pane_id") == pane), None)
-    return pane, ws, (agent.get("terminal_title_stripped") or agent.get("agent") or "agent") if agent else ""
+    ctx_line = ""
+    if agent:
+        try:
+            from . import status as _status
+            ctx_line = _status._focused_context({**snap, "focused_pane_id": pane})
+        except Exception:
+            ctx_line = ""
+    return pane, ws, (agent.get("terminal_title_stripped") or agent.get("agent") or "agent") if agent else "", ctx_line
 
 
 class PaneMenu(App):
@@ -57,13 +64,16 @@ class PaneMenu(App):
     """
     BINDINGS = [Binding("escape", "quit", "close"), Binding("q", "quit", show=False)]
 
-    def __init__(self, pane: str, agent: str):
+    def __init__(self, pane: str, agent: str, ctx: str = ""):
         super().__init__()
-        self.pane, self.agent = pane, agent
+        self.pane, self.agent, self.ctx = pane, agent, ctx
         self.choice = ""
 
     def compose(self) -> ComposeResult:
-        yield Static(f"{self.agent or 'pane'}  ·  {self.pane}" if self.pane else "no pane", id="head")
+        head = f"{self.agent or 'pane'}  ·  {self.pane}" if self.pane else "no pane"
+        if self.ctx:
+            head += f"\n{self.ctx}"
+        yield Static(head, id="head")
         opts = []
         for op, label in ENTRIES:
             if op is None:
@@ -82,8 +92,8 @@ class PaneMenu(App):
 
 
 def main() -> None:
-    pane, ws, agent = pane_info()
-    app = PaneMenu(pane, agent)
+    pane, ws, agent, ctx = pane_info()
+    app = PaneMenu(pane, agent, ctx)
     app.run()
     if not app.choice or not pane:
         return

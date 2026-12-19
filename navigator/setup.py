@@ -214,6 +214,13 @@ LINE_TOKEN = {
     "rules": [
         {"contains": "[G]", "fg": "#89b4fa"},
         {"contains": "[C]", "fg": "#d4c4a8"},
+        {"contains": "[X]", "fg": "#94e2d5"},
+        {"contains": "[P]", "fg": "#cba6f7"},
+        {"contains": "[O]", "fg": "#fab387"},
+        {"contains": "[K]", "fg": "#fab387"},
+        {"contains": "[Q]", "fg": "#74c7ec"},
+        {"contains": "[CP]", "fg": "#89dceb"},
+        {"contains": "[CU]", "fg": "#f5c2e7"},
     ],
 }
 AGENT_ROWS = [

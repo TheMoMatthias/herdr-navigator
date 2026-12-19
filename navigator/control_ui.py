@@ -41,6 +41,17 @@ class ControlPane(VerticalScroll):
         self.acct_shown: dict[str, str] = {}
 
     def compose(self) -> ComposeResult:
+        # 0. Shared Antigravity Daemon & Today's Usage
+        with Vertical(classes="ctl-card"):
+            yield Static("Shared Server & Today's Usage", classes="ctl-head")
+            yield Static("Checking shared agy daemon…", id="ctl-agy-status")
+            yield Static("Loading today's token usage…", id="ctl-usage-summary")
+            with Horizontal(classes="bar"):
+                yield Btn("▶ Start / Ensure agy Remote Control", id="ctl-agy-start", variant="primary",
+                          tooltip="Start the single shared agy remote-control serve daemon if offline")
+                yield Btn("Full usage report", id="ctl-tool-usage",
+                          tooltip="Open full token usage (today and last 7 days)")
+
         # 1. Accounts
         with Vertical(classes="ctl-card"):
             yield Static("Accounts", classes="ctl-head")
@@ -91,14 +102,12 @@ class ControlPane(VerticalScroll):
             yield Static("", id="ctl-herdr-progress")
             yield Static("Checking Navigator…", id="ctl-nav-status")
 
-        # 4. Quick Tools (keeps Layout & Usage 1 click away without crowding the tab bar)
+        # 4. Quick Tools (keeps Layout & Settings 1 click away without crowding the tab bar)
         with Vertical(classes="ctl-card"):
             yield Static("Tools & Views", classes="ctl-head")
             with Horizontal(classes="bar"):
                 yield Btn("▦ Layout map (F6)", id="ctl-tool-layout",
                           tooltip="Open the pane layout map and saved layouts")
-                yield Btn("Token usage", id="ctl-tool-usage",
-                          tooltip="Open token usage (today and last 7 days)")
                 yield Btn("⚙ All settings", id="ctl-tool-settings",
                           tooltip="Open full Settings (logon, prompts, phone alerts, sidebar)")
                 yield Btn("Keys (F4)", id="ctl-tool-keys",
@@ -109,9 +118,38 @@ class ControlPane(VerticalScroll):
 
     def refresh_all(self) -> None:
         self.update_session_summary()
+        self.check_agy_and_usage()
         self.load_accounts()
         self.check_system()
         self.check_nav_updates()
+
+    @work(thread=True, exclusive=True, group="ctl-agy")
+    def check_agy_and_usage(self) -> None:
+        from datetime import date
+        from . import startup, usage as _usage
+        running, msg = startup.agy_server_summary()
+        today = date.today().isoformat()
+        by_cli: dict[str, int] = {}
+        try:
+            for (cli, _sid), su in _usage.collect().items():
+                td = su.period(today)
+                tok = td.fresh + td.out
+                if tok > 0:
+                    by_cli[cli] = by_cli.get(cli, 0) + tok
+        except Exception:
+            pass
+        if by_cli:
+            parts = [f"[{('G' if c in ('agy','gemini') else 'C' if c == 'claude' else c[:1].upper())}] {_usage.human(v)}"
+                     for c, v in sorted(by_cli.items(), key=lambda kv: -kv[1])]
+            u_text = "Today: " + "  ·  ".join(parts)
+        else:
+            u_text = "Today: no token usage recorded yet"
+        self.app.call_from_thread(self._show_agy_and_usage, running, msg, u_text)
+
+    def _show_agy_and_usage(self, running: bool, msg: str, u_text: str) -> None:
+        self.query_one("#ctl-agy-status", Static).update(Text(msg, style="bold green" if running else "yellow"))
+        self.query_one("#ctl-usage-summary", Static).update(Text(u_text, style="dim"))
+        self.query_one("#ctl-agy-start", Button).disabled = running
 
     def update_session_summary(self) -> None:
         world = getattr(self.app, "world", None)
@@ -350,6 +388,10 @@ class ControlPane(VerticalScroll):
             self._confirm_system("stop", ev.button)
         elif bid == "ctl-nav-upd":
             self._run_nav_update()
+        elif bid == "ctl-agy-start":
+            from . import startup
+            self.app.finish(lambda: "● Shared agy server running" if startup.ensure_agy_shared_server() else "✗ Could not start shared agy server",
+                            after=self.check_agy_and_usage)
         elif bid == "ctl-refresh":
             self.refresh_all()
         elif bid == "ctl-tool-layout":

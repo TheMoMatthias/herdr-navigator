@@ -573,6 +573,7 @@ class Navigator(App):
         self._pool.shutdown(wait=False)
         self.current_project = None          # project of the focused workspace
         self.agent_filter = ""
+        self.cli_filter = ""                 # "" = all CLIs, else e.g. "agy", "claude"
         self.selected_key: str | None = self._place.get("project")  # project root, or root|wt|label
         self.agent_rows: dict[str, tuple[Agent, int]] = {}
         self.pane_layout = None
@@ -610,6 +611,7 @@ class Navigator(App):
                     yield Btn("📂 Open…", id="btn-open-dir-a", tooltip="Open a project folder as a Space")
                     for label, f in AGENT_FILTERS:
                         yield Btn(label, id=f"flt-{f or 'all'}")
+                    yield Btn("CLI: All", id="flt-cli", tooltip="Cycle provider filter (All / [G] / [C] / ...)")
                     yield Static("", classes="grow")
                     yield Btn("⇅ Running", id="agent-sort", tooltip="Sort: running, then who needs you, then most recent; or where you were last")
                     yield Btn("⚑ Next", id="btn-attention", variant="warning",
@@ -1729,6 +1731,8 @@ class Navigator(App):
         self.agent_rows = {}
         rows = []
         for a in self.world.agents:
+            if self.cli_filter and a.cli != self.cli_filter:
+                continue
             if self.agent_filter == "outside":
                 if a.in_herdr:
                     continue
@@ -1826,7 +1830,10 @@ class Navigator(App):
         counts["all"] = len(self.world.agents)
         names = {f or "all": label for label, f in AGENT_FILTERS}
         for b in self.query("#agent-bar Button"):
-            if b.id and b.id.startswith("flt-"):
+            if b.id == "flt-cli":
+                b.label = f"CLI: {self.cli_filter.upper()}" if self.cli_filter else "CLI: All"
+                b.variant = "primary" if self.cli_filter else "default"
+            elif b.id and b.id.startswith("flt-"):
                 f = b.id[4:]
                 name = names[f].split()[0] if self.has_class("-narrow") and f != "all" else names[f]
                 b.label = f"{name} {counts.get(f, 0)}"
@@ -2093,28 +2100,19 @@ class Navigator(App):
         self.call_from_thread(self.push_screen, FinishWorktree(st, f"{v.project.name} ⎇ {wt.label}"), done)
 
     def show_digest(self, world: World) -> None:
+        """Silently mark seen instead of blocking the user with the Acknowledgements modal."""
         from . import digest
         if self.digest_checked:
             return
         self.digest_checked = True
-        entries = digest.items(world, self.seen_before) if digest.due(self.seen_before) else []
-        if not entries:
-            digest.mark_seen()
-            return
-
-        def done(r) -> None:  # seen once acknowledged; "later" keeps it for the next open
-            if not r:
-                return
-            digest.mark_seen()
-            if r.get("pane"):
-                self.show_agent(r["pane"])
-        self.push_screen(Digest(entries, age(self.seen_before).strip()), done)
+        digest.mark_seen()
 
     def show_agent(self, pane: str) -> None:
         """Select this agent in the Agents tab (its preview below); Enter there jumps to it."""
         self.action_tab("agents")
         if self.agent_filter:
             self.agent_filter = ""
+        self.cli_filter = ""                 # "" = all CLIs, else e.g. "agy", "claude"
             self.fill_agents()
         t = self.query_one("#agent-table", DataTable)
         for i in range(t.row_count):
@@ -2378,6 +2376,12 @@ class Navigator(App):
             items = [(f"preset:{name}", name) for name in panes.PRESETS]
             self.push_screen(ContextMenu(items, self._menu_below(ev.button)),
                              lambda c: c and self.action_pane_op("preset", c[7:]))
+        elif bid == "flt-cli":
+            live_clis = sorted({a.cli for a in (self.world.agents if self.world else []) if a.cli})
+            order = [""] + live_clis
+            idx = (order.index(self.cli_filter) + 1) % len(order) if self.cli_filter in order else 0
+            self.cli_filter = order[idx]
+            self.fill_agents()
         elif bid.startswith("flt-"):
             f = bid[4:]
             self.action_filter("" if f == "all" else f)
