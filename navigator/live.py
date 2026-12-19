@@ -467,6 +467,9 @@ def running(sessions: list[Session]) -> list[Running]:
             elif r.cli == "codex":
                 r.jobs = codex_jobs(r.transcript, now)
                 _SEEN[r.transcript] = r.session_id
+            elif r.cli == "agy" and r.transcript.endswith(".jsonl"):
+                r.jobs = agy_jobs(r.transcript, now)
+                _AGY_SEEN[r.transcript] = r.session_id
         r.subagents += children.get(r.session_id, [])
         if r.cli == "agy":
             r.subagents += agy_kids.get(r.session_id, [])
@@ -645,18 +648,84 @@ def _codex_counts(now: float) -> list[tuple[str, int, int, int]]:
 
 
 _AGY_SEEN: dict[str, str] = {}
+_AJ: dict[str, list] = {}  # agy transcript path -> [read offset, {task_id: started_epoch}]
+_AGY_TASK_START = re.compile(r"Tool is running as a background task with task id:\s*([0-9a-fA-F-]+/task-\d+)")
+_AGY_TASK_DONE = re.compile(r'Task id\s+"([0-9a-fA-F-]+/task-\d+)"\s+(?:finished|failed|was killed|cancelled|terminated|exited)')
+_AGY_TASK_KILLED = re.compile(r"(?:killed|cancelled|stopped)\s+task\s+([0-9a-fA-F-]+/task-\d+)", re.I)
 
 
-def _agy_counts(now: float) -> list[tuple[str, str]]:
+def _aj_ts(rec: dict, fallback: float) -> float:
+    ts = rec.get("created_at")
+    if isinstance(ts, str) and ts:
+        try:
+            from datetime import datetime
+            return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    return fallback
+
+
+def _aj_scan(state: list, data: bytes, now: float) -> None:
+    tasks = state[1]
+    for raw in data.split(b"\n"):
+        if b"task-" not in raw:
+            continue
+        rec = _loads(raw.decode("utf-8", "replace"))
+        if not isinstance(rec, dict):
+            continue
+        content = rec.get("content")
+        if not isinstance(content, str) or "task-" not in content:
+            continue
+        at = _aj_ts(rec, now)
+        for m in _AGY_TASK_START.finditer(content):
+            tasks[m.group(1)] = at
+        for m in _AGY_TASK_DONE.finditer(content):
+            tasks.pop(m.group(1), None)
+        for m in _AGY_TASK_KILLED.finditer(content):
+            tasks.pop(m.group(1), None)
+
+
+def agy_jobs(path: str, now: float) -> int:
+    """Live background run_command/workflow tasks in an Antigravity (agy) transcript.jsonl."""
+    if not path or not path.endswith(".jsonl"):
+        return 0
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return 0
+    state = _AJ.get(path)
+    if state is None or size < state[0]:
+        state = _AJ[path] = [max(0, size - BG_FIRST), {}]
+    if size > state[0]:
+        try:
+            with open(path, "rb") as f:
+                f.seek(state[0])
+                data = f.read(size - state[0])
+        except OSError:
+            data = b""
+        cut = data.rfind(b"\n") + 1
+        _aj_scan(state, data[:cut], now)
+        state[0] += cut
+    return sum(1 for at in state[1].values() if now - at <= CODEX_JOB_SECONDS)
+
+
+def agy_work(s: Session, kids: dict[str, list[SubAgent]], now: float) -> tuple[list[SubAgent], int]:
+    """(sub-agents, background jobs) of one Antigravity session, even when idle."""
+    if s.path and s.path.endswith(".jsonl"):
+        _AGY_SEEN[s.path] = s.id
+    return kids.get(s.id, []), agy_jobs(s.path, now)
+
+
+def _agy_counts(now: float) -> list[tuple[str, str, int]]:
     from . import insight
     out = []
     for path, sid in list(_AGY_SEEN.items()):
         try:
-            fresh = now - os.path.getmtime(path) <= ACTIVE_SECONDS
+            fresh = now - os.path.getmtime(path) <= CODEX_JOB_SECONDS
         except OSError:
             fresh = False
         if not fresh:
             del _AGY_SEEN[path]
         else:
-            out.append((sid, insight.agy_turn(path)))
+            out.append((sid, insight.agy_turn(path), agy_jobs(path, now)))
     return out
