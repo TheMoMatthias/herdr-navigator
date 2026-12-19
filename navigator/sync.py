@@ -85,7 +85,7 @@ def _flush(sent: dict) -> None:
 SESSION_ROWS = 8
 SIDE_ICON = {"blocked": "!", "reply": "?", "done": "●", "working": "◐", "idle": "○", "inactive": "◌",
              "unknown": "○"}
-PAD = "\u00a0"  # non-breaking space: exact 1-cell monospace width, and herdr does not trim it
+PAD = "\u2060"  # word joiner (zero-width, non-whitespace): stops herdr's .trim() from eating real ASCII spaces
 
 
 # The Space heading's tally: only the states that want a look; idle and inactive sessions are
@@ -366,15 +366,16 @@ def agent_tree(agents: list, folded: dict | None = None) -> list[tuple]:
             sub = ""
         name = sidebar_name(a)[:cap]
         pad_name = " " * (width - len(name))
-        # Pad with NBSP at the tail so herdr does not trim trailing spaces; exact same width on every row.
-        line = f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + PAD
-        # herdr indents an entry's 2nd and later rows by two columns: whichever row comes first in
-        # an entry without the heading gets NBSP*2 so every band and session row aligns to col 2.
+        # Real ASCII spaces terminated by zero-width Word Joiner (PAD): herdr never trims them,
+        # and every space has exact 1-cell monospace width with zero fallback-font drift.
+        line = f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + " " + PAD
+        # herdr indents an entry's 2nd and later rows by two ASCII spaces: whichever row comes
+        # first in an entry without the heading gets PAD + two real ASCII spaces -> exact col 2.
         if not head:
             if sub:
-                sub = PAD * 2 + sub
+                sub = PAD + "  " + sub
             else:
-                line = PAD * 2 + line
+                line = PAD + "  " + line
         out.append((a, f"{i:04d}", head, line, sub, False, tally))
     return out
 
