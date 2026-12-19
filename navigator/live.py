@@ -541,17 +541,22 @@ def codex_children(sessions: list[Session], now: float) -> dict[str, list[SubAge
 def agy_children(sessions: list[Session], now: float) -> dict[str, list[SubAgent]]:
     """parent agy conversation id -> its running sub-agents."""
     kids: dict[str, list[SubAgent]] = {}
+    seen: dict[str, list[str]] = {}
     for s in sessions:
         if s.cli != "agy" or not s.subagent or not s.parent_id:
             continue
         age = now - s.written
         if age > CODEX_BUSY_SECONDS:
             continue
+        if s.path and s.path.endswith(".jsonl"):
+            seen.setdefault(s.parent_id, []).append(s.path)
         turn = _agy_turn(s.path) if s.path.endswith(".jsonl") else ""
         if (turn == "working" and age <= CODEX_BUSY_SECONDS) or (not turn and age <= ACTIVE_SECONDS):
             kids.setdefault(s.parent_id, []).append(SubAgent(
                 name=s.title[:30] or "subagent", description=s.title, kind="agy", model="",
                 mtime=s.written, activity=activity(s.path) if s.path.endswith(".jsonl") else ""))
+    _AGY_CHILDREN.clear()
+    _AGY_CHILDREN.update(seen)
     return kids
 
 
@@ -648,10 +653,11 @@ def _codex_counts(now: float) -> list[tuple[str, int, int, int]]:
 
 
 _AGY_SEEN: dict[str, str] = {}
+_AGY_CHILDREN: dict[str, list[str]] = {}  # parent agy id -> child transcript paths for daemon reactivity
 _AJ: dict[str, list] = {}  # agy transcript path -> [read offset, {task_id: started_epoch}]
-_AGY_TASK_START = re.compile(r"Tool is running as a background task with task id:\s*([0-9a-fA-F-]+/task-\d+)")
-_AGY_TASK_DONE = re.compile(r'Task id\s+"([0-9a-fA-F-]+/task-\d+)"\s+(?:finished|failed|was killed|cancelled|terminated|exited)')
-_AGY_TASK_KILLED = re.compile(r"(?:killed|cancelled|stopped)\s+task\s+([0-9a-fA-F-]+/task-\d+)", re.I)
+_AGY_TASK_START = re.compile(r"(?:^|\n)Tool is running as a background task with task id:\s*([0-9a-fA-F-]+/task-\d+)")
+_AGY_TASK_DONE = re.compile(r'Task(?:\s+id)?\s+"([0-9a-fA-F-]+/task-\d+)"\s+(?:finished|failed|was killed|killed|cancelled|canceled|terminated|exited|stopped)', re.I)
+_AGY_TASK_KILLED = re.compile(r"(?:killed|cancelled|canceled|stopped)\s+task\s+([0-9a-fA-F-]+/task-\d+)", re.I)
 
 
 def _aj_ts(rec: dict, fallback: float) -> float:
@@ -676,9 +682,15 @@ def _aj_scan(state: list, data: bytes, now: float) -> None:
         content = rec.get("content")
         if not isinstance(content, str) or "task-" not in content:
             continue
+        rtype = rec.get("type", "")
+        rstatus = rec.get("status", "")
         at = _aj_ts(rec, now)
-        for m in _AGY_TASK_START.finditer(content):
-            tasks[m.group(1)] = at
+        # Only real Antigravity background-task launch records (GENERIC + RUNNING + Created At header),
+        # never tool stdout/grep output quoting an old task id.
+        if rtype == "GENERIC" and rstatus == "RUNNING" and content.startswith("Created At:"):
+            m = _AGY_TASK_START.search(content)
+            if m:
+                tasks[m.group(1)] = at
         for m in _AGY_TASK_DONE.finditer(content):
             tasks.pop(m.group(1), None)
         for m in _AGY_TASK_KILLED.finditer(content):
@@ -716,7 +728,18 @@ def agy_work(s: Session, kids: dict[str, list[SubAgent]], now: float) -> tuple[l
     return kids.get(s.id, []), agy_jobs(s.path, now)
 
 
-def _agy_counts(now: float) -> list[tuple[str, str, int]]:
+def _agy_child_running(path: str, now: float) -> bool:
+    try:
+        age = now - os.path.getmtime(path)
+    except OSError:
+        return False
+    if age > CODEX_BUSY_SECONDS:
+        return False
+    turn = _agy_turn(path)
+    return (turn == "working" and age <= CODEX_BUSY_SECONDS) or (not turn and age <= ACTIVE_SECONDS)
+
+
+def _agy_counts(now: float) -> list[tuple[str, str, int, int]]:
     from . import insight
     out = []
     for path, sid in list(_AGY_SEEN.items()):
@@ -727,5 +750,6 @@ def _agy_counts(now: float) -> list[tuple[str, str, int]]:
         if not fresh:
             del _AGY_SEEN[path]
         else:
-            out.append((sid, insight.agy_turn(path), agy_jobs(path, now)))
+            subs = sum(_agy_child_running(c, now) for c in _AGY_CHILDREN.get(sid, []))
+            out.append((sid, insight.agy_turn(path), subs, agy_jobs(path, now)))
     return out

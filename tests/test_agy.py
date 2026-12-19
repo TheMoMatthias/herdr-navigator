@@ -526,15 +526,23 @@ def test_agy_jobs_detects_running_and_completed_background_tasks(tmp_path: Path)
 
     tr = tmp_path / "transcript.jsonl"
     tid = "36cb4583-325e-40c7-9f9b-5102287be936/task-99"
+    tid2 = "36cb4583-325e-40c7-9f9b-5102287be936/task-100"
     tr.write_text(
         json.dumps({"type": "GENERIC", "status": "RUNNING",
-                    "content": f"Tool is running as a background task with task id: {tid}\n"}) + "\n",
+                    "content": f"Created At: 2026-12-19T14:00:00+01:00\nTool is running as a background task with task id: {tid}\n"}) + "\n"
+        + json.dumps({"type": "GENERIC", "status": "RUNNING",
+                      "content": f"Created At: 2026-12-19T14:00:01+01:00\nTool is running as a background task with task id: {tid2}\n"}) + "\n",
         encoding="utf-8",
     )
     now = time.time()
-    assert live.agy_jobs(str(tr), now) == 1
+    assert live.agy_jobs(str(tr), now) == 2
 
     with tr.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps({"type": "SYSTEM_MESSAGE", "status": "DONE",
                              "content": f'Task id "{tid}" finished with result:\nOK'}) + "\n")
+        fh.write(json.dumps({"type": "GENERIC", "status": "DONE",
+                             "content": f'Created At: 2026-12-19T14:01:00+01:00\nTask "{tid2}" cancelled'}) + "\n")
+        # Quoted stdout mentioning an old task id must NOT re-add it
+        fh.write(json.dumps({"type": "GENERIC", "status": "DONE",
+                             "content": f"Tool is running as a background task with task id: {tid}\n"}) + "\n")
     assert live.agy_jobs(str(tr), now + 1) == 0
