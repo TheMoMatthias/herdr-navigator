@@ -226,8 +226,7 @@ LINE_TOKEN = {
 AGENT_ROWS = [
     [GRP_TOKEN, {"token": "$gcount", "dim": True}],  # a working project's name glows, no dot
     [BAND_TOKEN],  # the status label over each band of sessions
-    [LINE_TOKEN, CTX_TOKEN("$ctx"), MARK_TOKEN,  # ↳N rides in $line, its own column
-     PULSE_TOKEN("$spulse")],
+    [LINE_TOKEN, CTX_TOKEN("$ctx"), MARK_TOKEN, PULSE_TOKEN("$spulse"), WORK_TOKEN("$subagents")],
 ]
 
 

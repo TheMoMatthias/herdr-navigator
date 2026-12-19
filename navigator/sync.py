@@ -84,8 +84,8 @@ def _flush(sent: dict) -> None:
 
 SESSION_ROWS = 8
 SIDE_ICON = {"blocked": "!", "reply": "?", "done": "●", "working": "◐", "idle": "○", "inactive": "◌",
-             "unknown": "·"}
-PAD = "\u2800"  # braille blank: looks like a space, but herdr trims real spaces off token values
+             "unknown": "○"}
+PAD = "\u00a0"  # non-breaking space: exact 1-cell monospace width, and herdr does not trim it
 
 
 # The Space heading's tally: only the states that want a look; idle and inactive sessions are
@@ -341,11 +341,10 @@ def agent_tree(agents: list, folded: dict | None = None) -> list[tuple]:
             first[a.project.root] = min(first.get(a.project.root, (99,)), (urg,))
     agents.sort(key=lambda a: (first[a.project.root], a.project.name.lower(), model.rank(a), a.display.lower()))
     out = []
-    # every name padded to the longest shown one, then ↳N padded likewise: the context bars and the
-    # state marks after them each form one column
-    cap = room(28, 26) if mode == "urgent" else room(38, 24)
+    # every name padded to the longest shown one so the context bars and state marks form exact
+    # vertical columns; background work (↳N) rides in its own $subagents token to the right.
+    cap = room(22, 28) if mode == "urgent" else room(34, 26)
     width = max((len(sidebar_name(x)[:cap]) for x in agents), default=0)
-    wide = max((len(work_mark(x)) for x in agents), default=0)
     for i, a in enumerate(agents):
         group = [x for x in agents if x.project.root == a.project.root]
         shut = folded.get(a.project.root, False)
@@ -365,15 +364,12 @@ def agent_tree(agents: list, folded: dict | None = None) -> list[tuple]:
             sub = f"{band(a)} {len(mine)}" if a is mine[0] else ""
         else:
             sub = ""
-        name, w = sidebar_name(a)[:cap], work_mark(a)
+        name = sidebar_name(a)[:cap]
         pad_name = " " * (width - len(name))
-        if wide:
-            pad_w = (" " * (wide - len(w) - 1) + PAD) if not w else (" " * (wide - len(w)))
-            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + "  " + w + pad_w
-        else:
-            line = PAD * 2 + f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + PAD
+        # Pad with NBSP at the tail so herdr does not trim trailing spaces; exact same width on every row.
+        line = f"{SIDE_ICON.get(a.status, '○')} {name}" + pad_name + PAD
         # herdr indents an entry's 2nd and later rows by two columns: whichever row comes first in
-        # an entry without the heading gets the same two-column pad, so every row lines up
+        # an entry without the heading gets NBSP*2 so every band and session row aligns to col 2.
         if not head:
             if sub:
                 sub = PAD * 2 + sub
