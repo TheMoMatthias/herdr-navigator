@@ -871,7 +871,8 @@ def _agy_uri_to_path(raw: str) -> str:
 
 def _agy_sessions(cutoff: float) -> list[Session]:
     best: dict[str, Session] = {}
-    for root in _agy_roots():
+    roots = _agy_roots()
+    for root in roots:
         db = root / "conversation_summaries.db"
         if not db.is_file():
             continue
@@ -893,8 +894,12 @@ def _agy_sessions(cutoff: float) -> list[Session]:
             cwd = _agy_uri_to_path(str(uris or "")) or str(Path.home())
             if not sid or max(mtime, wrote) < cutoff:
                 continue
-            tr = root / "brain" / str(sid) / ".system_generated" / "logs" / "transcript.jsonl"
-            path = str(tr) if tr.is_file() else str(db)
+            path = str(db)
+            for r in (root, *(x for x in roots if x != root)):
+                tr = r / "brain" / str(sid) / ".system_generated" / "logs" / "transcript.jsonl"
+                if tr.is_file():
+                    path = str(tr)
+                    break
             title_s = _clean(str(title or ""))
             prev_s = _clean(str(preview or ""))
             sess = Session(
@@ -906,10 +911,13 @@ def _agy_sessions(cutoff: float) -> list[Session]:
                 parent_id=str(parent or ""),
             )
             prev = best.get(sess.id)
-            if prev is None or sess.written > prev.written or (
-                sess.written == prev.written and sess.path.endswith(".jsonl") and not prev.path.endswith(".jsonl")
-            ):
+            if prev is None:
                 best[sess.id] = sess
+            else:
+                sess_has_tr = sess.path.endswith(".jsonl")
+                prev_has_tr = prev.path.endswith(".jsonl")
+                if (sess_has_tr and not prev_has_tr) or (sess_has_tr == prev_has_tr and sess.written > prev.written):
+                    best[sess.id] = sess
     return list(best.values())
 
 

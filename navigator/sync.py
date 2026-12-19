@@ -172,8 +172,9 @@ CTX_LEVEL = {"ok": "", "warn": ZW, "full": ZW * 2}
 
 
 def ctx_mark(a) -> str:
+    """Context bar with invisible level markers; empty 4-cell bar when unknown so columns stay aligned."""
     c = getattr(a, "context", None)
-    return c.bar() + CTX_LEVEL[c.level] if c else ""
+    return c.bar() + CTX_LEVEL[c.level] if c else "▱▱▱▱"
 
 
 work_count = model.work_count
@@ -191,9 +192,18 @@ def room(chrome: int, floor: int) -> int:
 
 
 def work_mark(a) -> str:
-    """One mark for whatever runs in the background: ↳N."""
-    n = work_count(a)
-    return f"↳{n}" if n else ""
+    """Compact breakdown of background work: sub-agents (a), shell jobs (j), workflows (w)."""
+    subs = len(getattr(a, "subagents", ()) or ())
+    jobs = int(getattr(a, "jobs", 0) or 0)
+    wfs = int(getattr(a, "workflows", 0) or 0)
+    parts = []
+    if subs:
+        parts.append(f"{subs}a")
+    if jobs:
+        parts.append(f"{jobs}j")
+    if wfs:
+        parts.append(f"{wfs}w")
+    return ("↳" + " ".join(parts)) if parts else ""
 
 
 def session_lines(label: str, agents: list, folded: bool = False) -> list[str]:
